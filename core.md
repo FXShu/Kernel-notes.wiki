@@ -1,4 +1,4 @@
-## core.h
+## core
 #### Overview
 * path : linux/net/wireless
 * file : `core.c`, `core.h`
