@@ -48,3 +48,6 @@ static inline bool schedule_work(struct work_struct *work) {
 }
 ```
 `system_wq` is the default workqueue of kernel, as the code we can know the different between `schedule_work` and `queue_work` is that task will all register to default workqueue of kernel when calling `schedule_work`, and calling `queue_work` can register task to custom workqueue. 
+
+#### Reference
+[workqueue --最清晰的讲解](https://www.cnblogs.com/zxc2man/p/6604290.html)
