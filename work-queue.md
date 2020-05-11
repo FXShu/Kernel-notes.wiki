@@ -35,3 +35,7 @@ struct work_struct{
     struct timer_list timer;
 }
 ```
+#### How to use
+* calling `create_workqueue(const char *name)` or `create_singlethread_workqueue(const char *name)` to get a `workqueue_struct` instance.
+* calling macro `INIT_WORK(struct work_struct *, void (*)(struct work_struct*), void*)` to assign callback function to work_struct structure. 
+* enable task by calling `queue_work(struct workqueue_struct*, struct work_struct*)` or schudule_work(struct work_struct*) 
