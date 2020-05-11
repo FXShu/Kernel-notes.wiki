@@ -1,6 +1,7 @@
 ## core.h
 #### Overview
 * path : linux/net/wireless
+* file : `core.c`, `core.h`
 * Import structure : 
 ```c
 cfg80211_registered_device {
