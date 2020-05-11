@@ -1,0 +1,37 @@
+### work queue
+#### Overview
+`workqueue` provide an interface which can let designer create kernel thread and assign task to this kernel thread.<br>
+![work queue struct](https://user-images.githubusercontent.com/47552599/81529674-e9300200-9391-11ea-99a0-97d2a8543462.jpg)<br>
+struct `workqueue_struct` maintain a list of abstract cpu object which can used to execute task(work_struct) 
+```c
+struct workqueue_struct{
+    struct cpu_workqueue_struct *cpu_wq;
+    struct list_head list;
+    const char *name;
+    int singlethread;
+    int freezeable;
+    int rt;
+}
+```
+
+```c
+struct cpu_workqueue_struct{
+    spinlock_t lock;
+    struct list_head worklist;
+    wait_queue_head_t more_work;
+    struct work_struct *current_work;
+    struct workqueue_struct *wq;
+    struct task_struct *thread;
+} __cacheline_aligened;
+```
+
+```c
+struct work_struct{
+    unsigned long pending;
+    struct list_head entry;
+    void (*func) (void *);
+    void *data;
+    void *wq_data;
+    struct timer_list timer;
+}
+```
