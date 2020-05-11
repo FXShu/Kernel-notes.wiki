@@ -38,4 +38,13 @@ struct work_struct{
 #### How to use
 * calling `create_workqueue(const char *name)` or `create_singlethread_workqueue(const char *name)` to get a `workqueue_struct` instance.
 * calling macro `INIT_WORK(struct work_struct *, void (*)(struct work_struct*), void*)` to assign callback function to work_struct structure. 
-* enable task by calling `queue_work(struct workqueue_struct*, struct work_struct*)` or schudule_work(struct work_struct*) 
+* enable task by calling `queue_work(struct workqueue_struct*, struct work_struct*)` or schudule_work(struct work_struct*)
+#### Notice
+* `schedule_work` vs `queue_work`:
+```c
+define at linux/include/linux/workqueue.h
+static inline bool schedule_work(struct work_struct *work) {
+    return queue_work(system_wq, work);
+}
+```
+`system_wq` is the default workqueue of kernel, as the code we can know the different between `schedule_work` and `queue_work` is that task will all register to default workqueue of kernel when calling `schedule_work`, and calling `queue_work` can register task to custom workqueue. 
