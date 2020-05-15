@@ -79,6 +79,10 @@ static int genl_family_rcv_msg(const struct genl_family *family, struct sk_buff 
     ops = genl_get_cmd(hdr->cmd, family);
     if (ops == NULL)
         return -EOPNETSUPP;
-    if ((ops->flags & GENL_ADMIN_PERM))
+    if ((ops->flags & GENL_ADMIN_PERM) && !netlink_capable(skb, CAP_NET_ADMIN))
+        return -EPERM;
+    if ((ops->flags & GENL_UNS_ADMIN_PERM) && !netlink_ns_capable(skb, net->user_ns, CAP_NET_ADMIN))
+        return -EPREM;
+    
 }
 ```
