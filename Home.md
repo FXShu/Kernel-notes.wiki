@@ -8,4 +8,4 @@
 * [workqueue](https://github.com/FXShu/Kernel-notes/wiki/work-queue)
 
 ### Proper noun
-* [Proper noun](https://github.com/FXShu/Kernel-notes/wiki/proper-noun)
+* [Proper noun](https://github.com/FXShu/Kernel-notes/wiki/Proper-noun)
