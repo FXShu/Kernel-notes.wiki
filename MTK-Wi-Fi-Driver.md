@@ -412,3 +412,8 @@ typedef struct _RTMP_OS_NETDEV_OP_HOOK {
     }
     ```
     </p></details>
+
+    * use RTMP_OS_NETDEV_OP_HOOK (configure at RtmpPhyNetDevInit()) to configure `net_device_ops`'s hook function(ndo_open, ndo_stop...etc) of `net_device` structure
+    * Assign `rt28xx_ap_iw_handler_def` to `struct iw_handler_def  wireless_handler` of `net_device` <br>
+(**I am not really sure, but the array `private_args` of `rt28xx_ap_iw_handler_def` is look like handle ioctl request ?**)
+    * calling `register_netdevice()` to register configured net_device to kernel.
