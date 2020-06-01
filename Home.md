@@ -1,6 +1,9 @@
 ## Welcome to the Kernel-notes wiki!
 * [Overview](https://github.com/FXShu/Kernel-notes/wiki/Overview)
 
+### Network common structure
+* [net_device](https://github.com/FXShu/Kernel-notes/wiki/net_device)
+
 ### Kernel Module
 * [Wireless](https://github.com/FXShu/Kernel-notes/wiki/Wireless)
 
