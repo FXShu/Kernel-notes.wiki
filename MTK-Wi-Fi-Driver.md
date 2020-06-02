@@ -418,7 +418,7 @@ typedef struct _RTMP_OS_NETDEV_OP_HOOK {
 (**I am not really sure, but the array `private_args` of `rt28xx_ap_iw_handler_def` is look like handle ioctl request ?**)
     * calling `register_netdevice()` to register configured net_device to kernel.
 #### After setup device interface(ifconfig ${interface_name} up)
-* Calling `net_device->net_device_ops->ndo_open` which point to function `main_virtual_if_open()` (which be assigned at RtmpPhyNetDevInit())
+* Calling `net_device->net_device_ops->ndo_open` which point to function `main_virtual_if_open()`<br>(which be assigned at RtmpPhyNetDevInit())
     <details><summary>main_virtual_if_open</summary>
     <p>
 
@@ -474,42 +474,401 @@ typedef struct _RTMP_OS_NETDEV_OP_HOOK {
     * **calling `RTMP_DRIVER_AP_MAIN_OPEN()`** ...
     * calling `VIRTUAL_IF_INIT()` to send `CMD_RTPPRIV_IOCTL_VIRTUAL_INF_INIT` ioctl request (**to who?**) <br>
 and the receiver will execute function `virtual_if_init_handler()`
-        <details><summary>virtual_if_init_handler</summary>
-        <p>
+    <details><summary>virtual_if_init_handler</summary>
+    <p>
        
+    ```c
+    INT virtual_if_init_handler(VOID *dev)
+    {
+        struct net_device *net_dev = (struct net_device *)dev;
+        struct _RTMP_ADAPTER *pAd = NULL;
+        int retval = 0;
+
+        GET_PAD_FROM_NET_DEV(pAd, net_dev);
+
+        if (pAd == NULL) {
+            retval = -1;
+            return retval;
+        }
+
+        if (VIRTUAL_IF_NUM(pAd) == 0) {
+            VIRTUAL_IF_INC(pAd);
+
+    #ifdef MT_DFS_SUPPORT
+            /* Update bInitMbssZeroWait  */
+            UPDATE_MT_INIT_ZEROWAIT_MBSS(pAd, TRUE);
+    #endif /* MT_DFS_SUPPORT */
+
+            /* must use main net_dev */
+            if (mt_wifi_open(pAd->net_dev) != 0) {
+                VIRTUAL_IF_DEC(pAd);
+                MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+                         ("mt_wifi_open return fail!\n"));
+                return NDIS_STATUS_FAILURE;
+            }
+        } else
+            VIRTUAL_IF_INC(pAd);
+
+        return retval;
+    }
+    ```
+    </p></details>
+
+    * calling `mt_wifi_open()` to open Wi-Fi interface
+    <details><summary>mt_wifi_open</summary>
+    <p>
+
+    ```c
+    mt_wifi_open(VOID *dev)
+    {
+        struct net_device *net_dev = (struct net_device *)dev;
+        VOID *pAd = NULL;
+        int retval = 0;
+        ULONG OpMode;
+
+        if (sizeof(ra_dma_addr_t) < sizeof(dma_addr_t))
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("Fatal error for DMA address size!!!\n"));
+
+        GET_PAD_FROM_NET_DEV(pAd, net_dev);
+
+        if (pAd == NULL) {
+            /* if 1st open fail, pAd will be free; */
+            /*   So the net_dev->priv will be NULL in 2rd open */
+            return -1;
+        }
+
+        RTMP_DRIVER_MCU_SLEEP_CLEAR(pAd);
+        RTMP_DRIVER_OP_MODE_GET(pAd, &OpMode);
+    #if WIRELESS_EXT >= 12
+
+        /*  if (RT_DEV_PRIV_FLAGS_GET(net_dev) == INT_MAIN) */
+        if (RTMP_DRIVER_MAIN_INF_CHECK(pAd, RT_DEV_PRIV_FLAGS_GET(net_dev)) == NDIS_STATUS_SUCCESS) {
+    #ifdef CONFIG_APSTA_MIXED_SUPPORT
+
+            if (OpMode == OPMODE_AP)
+                net_dev->wireless_handlers = (struct iw_handler_def *) &rt28xx_ap_iw_handler_def;
+
+    #endif /* CONFIG_APSTA_MIXED_SUPPORT */
+        }
+
+    #endif /* WIRELESS_EXT >= 12 */
+        /* load_dev_l1profile should prior to RTMPPreReadProfile, for get_l2_profile() access data updated */
+        if (load_dev_l1profile(pAd) == NDIS_STATUS_SUCCESS)
+            MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("load l1profile succeed!\n"));
+        else
+            MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("load l1profile failed!\n"));
+        /*system up hook point should before interrupt register*/
+    #ifdef WHNAT_SUPPORT
+        RTMPPreReadProfile(pAd);
+    #endif /*WHNAT_SUPPORT*/
+        WLAN_HOOK_CALL(WLAN_HOOK_SYS_UP, pAd, NULL);
+        /*
+         *  Request interrupt service routine for PCI device
+         *  register the interrupt routine with the os
+         *
+         *  AP Channel auto-selection will be run in mt_wifi_init(),
+         *  so we must reqister IRQ hander here.
+         */
+        RtmpOSIRQRequest(net_dev);
+        /* Init IRQ parameters stored in pAd */
+        /*  rtmp_irq_init(pAd); */
+        RTMP_DRIVER_IRQ_INIT(pAd);
+
+        /* Chip & other init */
+        if (mt_wifi_init(pAd, mac, hostname) == FALSE)
+            goto err;
+
+    #ifdef MBSS_SUPPORT
+        /*
+         *  the function can not be moved to RT2860_probe() even register_netdev()
+         *  is changed as register_netdevice().
+         *  Or in some PC, kernel will panic (Fedora 4)
+         */
+    #if defined(P2P_APCLI_SUPPORT) || defined(RT_CFG80211_P2P_SUPPORT) || defined(CFG80211_MULTI_STA)
+    #else
+    #ifndef CREATE_ALL_INTERFACE_AT_INIT
+            RT28xx_MBSS_Init(pAd, net_dev);
+    #endif
+    #endif /* P2P_APCLI_SUPPORT || RT_CFG80211_P2P_SUPPORT || CFG80211_MULTI_STA */
+    #endif /* MBSS_SUPPORT */
+    #ifdef WDS_SUPPORT
+        RT28xx_WDS_Init(pAd, net_dev);
+    #endif /* WDS_SUPPORT */
+    #ifdef APCLI_SUPPORT
+    #if defined(RT_CFG80211_P2P_CONCURRENT_DEVICE) ||  defined(P2P_APCLI_SUPPORT) || defined(CFG80211_MULTI_STA)
+    #else
+        RT28xx_ApCli_Init(pAd, net_dev);
+    #endif /* RT_CFG80211_P2P_CONCURRENT_DEVICE || P2P_APCLI_SUPPORT || CFG80211_MULTI_STA */
+    #endif /* APCLI_SUPPORT */
+    #ifdef SNIFFER_SUPPORT
+        RT28xx_Monitor_Init(pAd, net_dev);
+    #endif /* SNIFFER_SUPPORT */
+    #ifdef RT_CFG80211_SUPPORT
+    #ifdef CFG80211_MULTI_STA
+        RTMP_CFG80211_MutliStaIf_Init(pAd);
+    #endif /* CFG80211_MULTI_STA */
+    #else
+    #endif /* RT_CFG80211_SUPPORT */
+    #ifdef LINUX
+    #ifdef RT_CFG80211_SUPPORT
+        RTMP_DRIVER_CFG80211_START(pAd);
+    #endif /* RT_CFG80211_SUPPORT */
+    #endif /* LINUX */
+        RTMPDrvOpen(pAd);
+    #ifdef VENDOR_FEATURE2_SUPPORT
+        MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+                 ("Number of Packet Allocated in open = %lu\n", OS_NumOfPktAlloc));
+        MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+                 ("Number of Packet Freed in open = %lu\n", OS_NumOfPktFree));
+    #endif /* VENDOR_FEATURE2_SUPPORT */
+    #ifdef RTMP_UDMA_SUPPORT
+        retval = mt_udma_register(pAd, net_dev);
+        MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+            ("Udma Registration %s\n", (retval == 0) ? "Success" : "Failed"));
+    #endif/*RTMP_UDMA_SUPPORT*/
+
+    #ifdef WIFI_DIAG
+        DiagProcInit(pAd);
+    #endif
+
+        return retval;
+    err:
+        RTMP_DRIVER_IRQ_RELEASE(pAd);
+        return -1;
+    }
+    ```
+    </p></details> 
+
+    * calling `RtmpOSIRQRequest()` to register hardware interruption service
+    * calling `mt_wifi_init()` to initialize driver and read configuration
+        <details><summary>mt_wifi_init</summary>
+        <p>
+        
         ```c
-        INT virtual_if_init_handler(VOID *dev)
+        int mt_wifi_init(VOID *pAdSrc, RTMP_STRING *pDefaultMac, RTMP_STRING *pHostName)
         {
-            struct net_device *net_dev = (struct net_device *)dev;
-            struct _RTMP_ADAPTER *pAd = NULL;
-            int retval = 0;
+            RTMP_ADAPTER *pAd = (RTMP_ADAPTER *)pAdSrc;
+            NDIS_STATUS Status;
+            /* UCHAR EDCCACtrl; */
+            UCHAR ucBandIdx = 0;
+            struct _RTMP_CHIP_CAP *cap = NULL;
+            POS_COOKIE pObj = (POS_COOKIE)pAd->OS_Cookie;
+            struct wifi_dev *wdev = NULL;
+            UCHAR BandIdx;
+            CHANNEL_CTRL *pChCtrl;
+            CHANNEL_CTRL *pChCtrl_hwband1;
 
-            GET_PAD_FROM_NET_DEV(pAd, net_dev);
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\x1b[1;33m [mt_wifi_init] Test - pObj->ioctl_if = %d, pObj->ioctl_if_type = %d \x1b[m \n", pObj->ioctl_if, pObj->ioctl_if_type));
+        #ifdef CONFIG_AP_SUPPORT
+            IF_DEV_CONFIG_OPMODE_ON_AP(pAd) {
+                wdev = &pAd->ApCfg.MBSSID[MAIN_MBSSID].wdev;
+            }
+        #endif
+            if (!wdev) {
+                MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("[mt_wifi_init] wdev == NULL\n"));
+                return FALSE;
+            }
+        #ifdef CONFIG_RECOVERY_ON_INTERRUPT_MISS
+        #ifdef INTELP6_SUPPORT
+            /*To many continuous soft reboot on puma6 plateform makes HW to go in unstabe state and
+              * driver fails to communicate with FW. Reset PCI funtionality at first place
+            */
+            {
+                struct pci_dev *pdev = NULL;
 
-            if (pAd == NULL) {
-                retval = -1;
-                return retval;
+                POS_COOKIE obj = (POS_COOKIE)pAd->OS_Cookie;
+
+                pdev = obj->pci_dev;
+                pci_reset_function(pdev);
+                pAd->ErrRecoveryCheck = 0;
+
+            }
+        #endif
+        #endif
+            BandIdx = HcGetBandByWdev(wdev);
+            pChCtrl = hc_get_channel_ctrl(pAd->hdev_ctrl, BandIdx);
+            pChCtrl_hwband1 = hc_get_channel_ctrl(pAd->hdev_ctrl, 1);
+
+            cap = hc_get_chip_cap(pAd->hdev_ctrl);
+        #ifdef CONFIG_FWOWN_SUPPORT
+            DriverOwn(pAd);
+        #endif
+            mt_chip_info_show(pAd);
+
+            /* TODO: shiang-usw, need to check this for RTMP_MAC */
+            /* Disable interrupts here which is as soon as possible*/
+            /* This statement should never be true. We might consider to remove it later*/
+            if (RTMP_TEST_FLAG(pAd, fRTMP_ADAPTER_INTERRUPT_ACTIVE))
+                RTMP_ASIC_INTERRUPT_DISABLE(pAd);
+
+            /* reset Adapter flags */
+            RTMP_CLEAR_FLAGS(pAd);
+            rtmp_hif_data_init(pAd);
+
+            /*for software system initialize*/
+            if (rtmp_sys_init(pAd, pHostName) != TRUE)
+                goto err2;
+
+            Status = WfInit(pAd);
+
+            if (Status != NDIS_STATUS_SUCCESS) {
+                MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("WfInit faild!!, ret=%d, cap=%p\n", Status, cap));
+                goto err2;
             }
 
-            if (VIRTUAL_IF_NUM(pAd) == 0) {
-                VIRTUAL_IF_INC(pAd);
+            /* initialize MLME*/
+            Status = MlmeInit(pAd);
 
-        #ifdef MT_DFS_SUPPORT
-                /* Update bInitMbssZeroWait  */
-                UPDATE_MT_INIT_ZEROWAIT_MBSS(pAd, TRUE);
-        #endif /* MT_DFS_SUPPORT */
+            if (Status != NDIS_STATUS_SUCCESS) {
+                MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("MlmeInit failed, Status[=0x%08x]\n", Status));
+                goto err3;
+            }
 
-                /* must use main net_dev */
-                if (mt_wifi_open(pAd->net_dev) != 0) {
-                    VIRTUAL_IF_DEC(pAd);
-                    MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
-                             ("mt_wifi_open return fail!\n"));
-                    return NDIS_STATUS_FAILURE;
+            RTMP_SET_FLAG(pAd, fRTMP_ADAPTER_INTERRUPT_REGISTER_TO_OS);
+        #ifdef CCK_LQ_SUPPORT
+            if ((IS_MT7615(pAd)) && (pAd->CommonCfg.cfg_wmode & WMODE_B)) {
+                /* Configure HW to send RXV frame to driver */
+                MtAsicSetMacTxRx(pAd, ASIC_MAC_TXRX_RXV, TRUE, 0);
+                MtAsicSetMacTxRx(pAd, ASIC_MAC_TXRX_RXV, TRUE, 1);
+            }
+        #endif
+
+        #if defined(OFFCHANNEL_SCAN_FEATURE) || defined(NF_SUPPORT) || defined(NEIGHBORING_AP_STAT)
+                MAC_IO_WRITE32(pAd, 0x12234, 0x07000000);
+                MAC_IO_WRITE32(pAd, PHY_BAND0_PHYMUX_5, 0x50DC10); /* Enabling IPI for Band 0 */
+        #ifdef DBDC_MODE
+                if (pAd->CommonCfg.dbdc_mode) {
+                    MAC_IO_WRITE32(pAd, 0x12a2c, 0x00000020);
+                    MAC_IO_WRITE32(pAd, PHY_BAND1_PHYMUX_5, 0x50DC10); /* Enabling IPI for Band 1 */
                 }
-            } else
-                VIRTUAL_IF_INC(pAd);
+        #endif
+        #endif
+        #ifdef OFFCHANNEL_SCAN_FEATURE
+                NdisAllocateSpinLock(pAd, &pAd->ScanCtrl.NF_Lock);
+        #endif
 
-            return retval;
+            NICInitializeAsic(pAd);
+        #ifdef LED_CONTROL_SUPPORT
+            /* Send LED Setting to MCU */
+            RTMPInitLEDMode(pAd);
+        #endif /* LED_CONTROL_SUPPORT */
+            tx_pwr_comp_init(pAd);
+        #ifdef WIN_NDIS
+
+            /* Patch cardbus controller if EEPROM said so. */
+            if (pAd->bTest1 == FALSE)
+                RTMPPatchCardBus(pAd);
+
+        #endif /* WIN_NDIS */
+        #ifdef IKANOS_VX_1X0
+            VR_IKANOS_FP_Init(pAd->ApCfg.BssidNum, pAd->PermanentAddress);
+        #endif /* IKANOS_VX_1X0 */
+        #ifdef CONFIG_ATE
+            rtmp_ate_init(pAd);
+        #endif /*CONFIG_ATE*/
+            /* Microsoft HCT require driver send a disconnect event after driver initialization.*/
+            /* STA_STATUS_CLEAR_FLAG(pStaCfg, fSTA_STATUS_MEDIA_STATE_CONNECTED); */
+            OPSTATUS_CLEAR_FLAG(pAd, fOP_AP_STATUS_MEDIA_STATE_CONNECTED);
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("NDIS_STATUS_MEDIA_DISCONNECT Event B!\n"));
+        #ifdef SMART_CARRIER_SENSE_SUPPORT
+            SCS_init(pAd);
+        #endif /* SMART_CARRIER_SENSE_SUPPORT */
+            RTMPIoctlRvRDebug_Init(pAd);
+        #ifdef MAC_INIT_OFFLOAD
+            AsicSetMacTxRx(pAd, ASIC_MAC_TXRX, TRUE);
+        #endif /*MAC_INIT_OFFLOAD*/
+        #ifdef CONFIG_AP_SUPPORT
+            RT_CONFIG_IF_OPMODE_ON_AP(pAd->OpMode) {
+                rtmp_ap_init(pAd);
+            }
+        #endif
+            /*SW prepare done, enable system ready*/
+            mt_sys_ready(pAd);
+        #ifdef DYNAMIC_VGA_SUPPORT
+
+            if (pAd->CommonCfg.lna_vga_ctl.bDyncVgaEnable)
+                dynamic_vga_enable(pAd);
+
+        #endif /* DYNAMIC_VGA_SUPPORT */
+
+            /* Set PHY to appropriate mode and will update the ChannelListNum in this function */
+
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("\x1b[1;33m [mt_wifi_init] Test - BandIdx = %d, pChCtrl->ChListNum = %d, pChCtrl_hwband1->ChListNum = %d \x1b[m \n", BandIdx, pChCtrl->ChListNum, pChCtrl_hwband1->ChListNum));
+
+            /* TBD: if (pChCtrl->ChListNum == 0) { */
+            if (0) {
+                MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR,
+                         ("Wrong configuration. No valid channel found. Check \"ContryCode\" and \"ChannelGeography\" setting.\n"));
+                goto err3;
+            }
+
+        #ifdef UAPSD_SUPPORT
+            UAPSD_Init(pAd);
+        #endif /* UAPSD_SUPPORT */
+            /* assign function pointers*/
+        #ifdef MAT_SUPPORT
+            /* init function pointers, used in OS_ABL */
+            RTMP_MATOpsInit(pAd);
+        #endif /* MAT_SUPPORT */
+        #ifdef STREAM_MODE_SUPPORT
+            AsicStreamModeInit(pAd);
+        #endif /* STREAM_MODE_SUPPORT */
+        #ifdef MT_WOW_SUPPORT
+            ASIC_WOW_INIT(pAd);
+        #endif
+        #ifdef USB_IOT_WORKAROUND2
+            pAd->bUSBIOTReady = TRUE;
+        #endif
+        #ifdef CONFIG_AP_SUPPORT
+            AutoChSelInit(pAd);
+        #endif /* CONFIG_AP_SUPPORT */
+        #ifdef REDUCE_TCP_ACK_SUPPORT
+            ReduceAckInit(pAd);
+        #endif
+
+            /* Trigger MIB counter update */
+            for (ucBandIdx = 0; ucBandIdx < DBDC_BAND_NUM; ucBandIdx++)
+                pAd->OneSecMibBucket.Enabled[ucBandIdx] = TRUE;
+
+            pAd->MsMibBucket.Enabled = TRUE;
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("<==== mt_wifi_init, Status=%x\n", Status));
+        #if defined(TXBF_SUPPORT) && defined(MT_MAC) && (!defined(MT7636))
+            TxBfModuleEnCtrl(pAd);
+
+            mt_Trigger_Sounding_Packet(pAd,
+                                       TRUE,
+                                       0,
+                                       BF_PROCESSING,
+                                       0,
+                                       NULL);
+            AsicTxBfHwEnStatusUpdate(pAd,
+                                     pAd->CommonCfg.ETxBfEnCond,
+                                     pAd->CommonCfg.RegTransmitSetting.field.ITxBfEn);
+        #ifdef TXBF_DYNAMIC_DISABLE
+            pAd->CommonCfg.ucAutoSoundingCtrl = 0;/* After interface down up, BF disable will be cancelled */
+        #endif /* TXBF_DYNAMIC_DISABLE */
+        #endif /* TXBF_SUPPORT */
+
+            /* EDCCA support */
+            /* EDCCACtrl = GetEDCCASupport(pAd); */
+
+            for (ucBandIdx = 0; ucBandIdx < DBDC_BAND_NUM; ucBandIdx++) {
+                /* pAd->CommonCfg.ucEDCCACtrl[BandIdx] = EDCCACtrl; */
+                EDCCACtrlCmd(pAd, ucBandIdx, pAd->CommonCfg.ucEDCCACtrl[ucBandIdx]);
+            }
+        #ifdef FTM_SUPPORT
+            TmrCtrl(pAd, TMR_INITIATOR, cap->TmrHwVer);
+        #endif
+            return TRUE;
+        err3:
+            MlmeHalt(pAd);
+            RTMP_AllTimerListRelease(pAd);
+        err2:
+            rtmp_sys_exit(pAd);
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_ERROR, ("!!! mt_wifi_init  fail !!!\n"));
+            return FALSE;
         }
         ```
         </p></details>
+    * calling `RTMPDrvOpen()` to enable terminate and hardware button
+
