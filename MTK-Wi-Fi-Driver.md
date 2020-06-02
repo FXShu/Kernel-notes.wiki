@@ -417,3 +417,99 @@ typedef struct _RTMP_OS_NETDEV_OP_HOOK {
     * Assign `rt28xx_ap_iw_handler_def` to `struct iw_handler_def  wireless_handler` of `net_device` <br>
 (**I am not really sure, but the array `private_args` of `rt28xx_ap_iw_handler_def` is look like handle ioctl request ?**)
     * calling `register_netdevice()` to register configured net_device to kernel.
+#### After setup device interface(ifconfig ${interface_name} up)
+* Calling `net_device->net_device_ops->ndo_open` which point to function `main_virtual_if_open()` (which be assigned at RtmpPhyNetDevInit())
+    <details><summary>main_virtual_if_open</summary>
+    <p>
+
+    ```c
+    int main_virtual_if_open(struct net_device *net_dev)
+    {
+        VOID *pAd = NULL;
+
+        MTWF_LOG(DBG_CAT_AP, DBG_SUBCAT_ALL, DBG_LVL_OFF, ("%s: ===> %s\n",
+            RTMP_OS_NETDEV_GET_DEVNAME(net_dev), __func__));
+
+        GET_PAD_FROM_NET_DEV(pAd, net_dev);
+
+        if (pAd == NULL)
+            return 0;
+
+    #ifdef IFUP_IN_PROBE
+
+        while (RTMP_DRIVER_IOCTL_SANITY_CHECK(pAd, NULL) != NDIS_STATUS_SUCCESS) {
+            OS_WAIT(10);
+            MTWF_LOG(DBG_CAT_INIT, DBG_SUBCAT_ALL, DBG_LVL_TRACE, ("Card not ready, NDIS_STATUS_SUCCESS!\n"));
+        }
+
+    #else
+    #ifdef CONFIG_AP_SUPPORT
+    #ifdef RT_CFG80211_SUPPORT
+        RTMP_DRIVER_AP_MAIN_OPEN(pAd);
+    #endif
+    #endif /*CONFIG_AP_SUPPORT*/
+
+        if (VIRTUAL_IF_INIT(pAd, net_dev) != 0)
+            return -1;
+
+        if (VIRTUAL_IF_UP(pAd, net_dev) != 0)
+            return -1;
+
+    #endif /* IFUP_IN_PROBE */
+    #ifdef CONFIG_AP_SUPPORT
+    #ifdef CONFIG_LED_ACTIVITY_ON_MAIN_MBSS
+        RTMPSetLED(pAd, LED_LINK_DOWN);     /* Set solid led on */
+    #endif /* CONFIG_LED_ACTIVITY_ON_MAIN_MBSS */
+    #endif /* CONFIG_AP_SUPPORT */
+        RT_MOD_INC_USE_COUNT();
+        RT_MOD_HNAT_REG(net_dev);
+        netif_start_queue(net_dev);
+        netif_carrier_on(net_dev);
+        netif_wake_queue(net_dev);
+        return 0
+    }
+    ```
+    </p></details>
+
+    * **calling `RTMP_DRIVER_AP_MAIN_OPEN()`** ...
+    * calling `VIRTUAL_IF_INIT()` to send `CMD_RTPPRIV_IOCTL_VIRTUAL_INF_INIT` ioctl request (**to who?**) <br>
+and the receiver will execute function `virtual_if_init_handler()`
+        <details><summary>virtual_if_init_handler</summary>
+        <p>
+       
+        ```c
+        INT virtual_if_init_handler(VOID *dev)
+        {
+            struct net_device *net_dev = (struct net_device *)dev;
+            struct _RTMP_ADAPTER *pAd = NULL;
+            int retval = 0;
+
+            GET_PAD_FROM_NET_DEV(pAd, net_dev);
+
+            if (pAd == NULL) {
+                retval = -1;
+                return retval;
+            }
+
+            if (VIRTUAL_IF_NUM(pAd) == 0) {
+                VIRTUAL_IF_INC(pAd);
+
+        #ifdef MT_DFS_SUPPORT
+                /* Update bInitMbssZeroWait  */
+                UPDATE_MT_INIT_ZEROWAIT_MBSS(pAd, TRUE);
+        #endif /* MT_DFS_SUPPORT */
+
+                /* must use main net_dev */
+                if (mt_wifi_open(pAd->net_dev) != 0) {
+                    VIRTUAL_IF_DEC(pAd);
+                    MTWF_LOG(DBG_CAT_CFG, DBG_SUBCAT_ALL, DBG_LVL_TRACE,
+                             ("mt_wifi_open return fail!\n"));
+                    return NDIS_STATUS_FAILURE;
+                }
+            } else
+                VIRTUAL_IF_INC(pAd);
+
+            return retval;
+        }
+        ```
+        </p></details>
