@@ -23,6 +23,37 @@ typedef struct _RTMP_OS_NETDEV_OP_HOOK {
 ```
 </p></details>
 
+#### MGMT
+<details><summary>CmdQ</summary>
+<p>
+
+```c
+typedef struct _CmdQElmt {
+    UINT command;
+    PVOID buffer;
+    ULONG bufferlength;
+    BOOLEAN CmdFromNdis;
+    BOOLEAN SetOperation;
+#ifdef DBG_STARVATION
+    struct starv_dbg starv;
+#endif
+    struct _CmdQElmt *next;
+} CmdQElmt, *PCmdQElmt;
+```
+```c
+typedef struct _CmdQ {
+    UINT size;
+    CmdQElmt *head;
+    CmdQElmt *tail;
+    UINT32 CmdQstate;
+#ifdef DBG_STRAVATION
+    struct starv_dbg_block block;
+#endif /* DBG_STRAVATION */
+} CmdQ, *PCmdQ;
+```
+</p></details>
+
+
 ### Process
 #### After Install kernel module(mt_wifi.ko)
 * calling `rt_pci_probe` to configure PCI device action
@@ -870,5 +901,8 @@ and the receiver will execute function `virtual_if_init_handler()`
         }
         ```
         </p></details>
+
+        * calling `rtmp_sys_init()` to initialize software system
+        * calling `MlmeInit`
     * calling `RTMPDrvOpen()` to enable terminate and hardware button
 
