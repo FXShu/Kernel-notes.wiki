@@ -277,6 +277,8 @@ typedef struct _CmdQ {
     </p></details>
 
     * wake up and enable device by calling `pci_enable_device()`
+    * set dma mask 0xffffffff (32bits DMA addressing)
+    * 
 
 * calling `RtmpPhyNetDevInit()` to initialize `net_device` structure and `RTMP_OS_NETDEV_OP_HOOK` structure
 
