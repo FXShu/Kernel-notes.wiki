@@ -169,6 +169,7 @@ out:
 </details>
 </blockquote>
 
+After trace `SAP` allocation and register, let's focus on what LLC handle 802.2 packet. 
 <details><summary>llc_rcv</summary>
 <p>
 
@@ -179,6 +180,8 @@ int llc_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt,
         .
     struct llc_sap *sap;
     struct llc_pdu_sn *pdu;
+    int dest;
+    int (*rcv)(struct sk_buff *, struct net_device *, struct packet_type *, struct net_device *);
         .
         .
         .
@@ -186,7 +189,57 @@ int llc_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt,
     if (unlikely(!pdu->dsap))
         goto headle_station;
     sap = llc_sap_find(pdu->dsap);
+    if (unlikely(pdu->dsap)) {
+        dprintk("%s: llc_sap_find(%02x) failed\n", __func__, pdu->dsap);
+        goto drop;
+    }
+    rcv = rcu_derefence(sap->rcv_func);
+    /***
+     * Now we know how LLC derive packet to corresponding SAP by extract the SAP value from LLC header.
+     */
+    dest = llc_pdu_type(skb);
+    sap_handler = dest ? READ_ONCE(llc_type_handlers[dest - 1]) : NULL;
+    if(unlikely(!sap_handler)) {
+        if (rcv)
+            rcv(skb, dev, pt, orig_dev);
+        else
+            kfree_skb(skb);
+    } else {
+        if (rcv) {
+            struct sk_buff *cskb = skb_clone(skb, GFP_ATOMIC);
+            if (cskb)
+                rcv(cskb, dev, pt, orig_dev);
+        }
+        sap_handler(sap, skb);
+    }
+    llc_sap_put(sap);
+        .
+        .
+        .
+}
+
+struct llc_sap *llc_sap_find(unsigned char sap_value) {
+    struct llc_sap *sap;
+
+    rcu_read_lock_bh();
+    sap = __llc_sap_find(sap_value);
+    if (!sap || !llc_sap_hold_safe(sap))
+        sap = NULL;
+    rcu_read_unlock_bh();
+    return sap;
+}
+
+static struct llc_sap *__llc_sap_find(unsigned char sap_value) {
+    struct llc_sap *sap;
+
+    list_for_each_entry(sap, &llc_sap_list, node)
+        if (sap->laddr.lsap == sap_value)
+            goto out;
+    sap = NULL;
+out:
+    return sap;
 }
 ```
+
 </p>
 </details>
