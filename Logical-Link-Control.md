@@ -95,4 +95,98 @@ static inline int deliver_skb(struct sk_buff *skb, struct packet_type *pt_prev, 
 
 ### Agent between upper protocol and MAC sub-layer
 Consider of network scalability, LLC provide `Service Access Pointer(SAP)` to upper protocol.<br>
-LLC will notify the registered service when receive the message from the corresponding SAP.
+LLC will notify the registered service when receive the message from the corresponding SAP. <br>
+
+First let's trace how the `SAP` generate : <br>
+<details><summary>llc_sap_open</summary>
+<p>
+
+```c
+struct llc_sap *llc_sap_open(unsigned char lsap, int (*func)(struct sk_buff *skb, 
+     struct net_device *dev, struct packet_type *pt, struct net_device *orig_dev)) {
+    struct llc_sap *sap = NULL;
+
+    spin_lock_bh(&llc_sap_list_lock);
+    if (__llc_sap_find(lsap))
+        goto out;
+    sap = llc_sap_alloc();
+    if (!sap)
+        goto out;
+    sap->laddr.lsap = lsap;
+    sap->rcv_func = func;
+    list_add_tail_rcu(&sap->node, &llc_sap_list);  //llc_sap_list is static link list at llc module to storage SAP member
+out:
+    spin_unlock_bh(&llc_sap_list_lock);
+    return sap;
+}
+```
+</p>
+</details>
+<blockquote>
+Several service registered at linux-5.4.105 <br>
+<details><summary>SNAP (Subnetwork Access Protocol)</summary>
+<p>
+
+```c
+static int __init snap_init(void) {
+    snap_sap = llc_sap_open(0xAA, snap_rcv);
+    if (!snap_sap) {
+        printk(snap_err_msg);
+        return -EBUSY;
+    }
+    return 0;
+}
+```
+</p>
+</details>
+<details><summary>STP (Spanning Tree Protocol)</summary>
+<p>
+
+```c
+int stp_proto_register(const struct stp_proto *proto)
+{
+    int err = 0;
+
+    mutex_lock(&stp_proto_mutex);
+    if (sap_registered++ == 0) {
+        sap = llc_sap_open(LLC_SAP_BSPAN, stp_pdu_rcv); // #define LLC_SAP_BSPAN 0x42
+        if (!sap) {
+            err = -ENOMEM;
+            goto out;
+        }
+    }
+    if (is_zero_ether_addr(proto->group_address))
+        rcu_assign_pointer(stp_proto, proto);
+    else
+        rcu_assign_pointer(garp_protos[proto->group_address[5] -
+                           GARP_ADDR_MIN], proto);
+out:
+    mutex_unlock(&stp_proto_mutex);
+    return err;
+}
+```
+</p>
+</details>
+</blockquote>
+
+<details><summary>llc_rcv</summary>
+<p>
+
+```c
+int llc_rcv(struct sk_buff *skb, struct net_device *dev, struct packet_type *pt, struct net_device *orig_dev) {
+        .
+        .
+        .
+    struct llc_sap *sap;
+    struct llc_pdu_sn *pdu;
+        .
+        .
+        .
+    pdu = llc_pdu_sn_hdr(skb); // extract llc header from sk_buff
+    if (unlikely(!pdu->dsap))
+        goto headle_station;
+    sap = llc_sap_find(pdu->dsap);
+}
+```
+</p>
+</details>
