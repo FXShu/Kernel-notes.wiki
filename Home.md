@@ -4,7 +4,7 @@ Reading Experience of Linux Kernel
 ### Architecture Of Kernel
 <table>
     <tr>
-        <td align="center" colspan="5">System Call Interface</td>
+        <td align="center" colspan="5" bgcolor="red">System Call Interface</td>
     </tr>
     <tr>
         <td align="center" colspan="3">I/O subsystem</td>
