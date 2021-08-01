@@ -1,6 +1,7 @@
 ## Kernel-notes
 Reading Experience of Linux Kernel
 
+### Architecture Of Kernel
 <table>
     <tr>
         <td align="center" colspan="5">System Call Interface</td>
@@ -11,14 +12,14 @@ Reading Experience of Linux Kernel
         <td align="center" colspan="1">Memory Management (MM)</td>
     </tr>
     <tr>
-        <td align="center"  colspan="3">Virtual File System (VFS)</td>
-        <td align="center"  colspan="1" rowspan="2">Virtual Memory</td>
-        <td align="center"  colspan="1" rowspan="2">Signal Handling</td>
+        <td align="center" colspan="3">Virtual File System (VFS)</td>
+        <td align="center" rowspan="2">Virtual Memory</td>
+        <td align="center" rowspan="2">Signal Handling</td>
     </tr>
     <tr>
-        <td align="center"  colspan="1">Terminals</td>
-        <td align="center"  colspan="1">Sockets</td>
-        <td align="center"  colspan="1">File systems</td>
+        <td align="center">Terminals</td>
+        <td align="center">Sockets</td>
+        <td align="center">File systems</td>
     </tr>
     <tr>
         <td align="center"  colspan="1" rowspan="4">Line Discipline</td>
@@ -28,12 +29,25 @@ Reading Experience of Linux Kernel
         <td align="center"  colspan="1"></td>
     </tr>
     <tr>
-        <td align="center"  colspan="1" rowspan="2">Network Stack</td>
+        <td align="center"  colspan="1" rowspan="2"><a href=https://github.com/FXShu/Kernel-notes/wiki/Linux-Network-Stack>Network Stack</a></td>
         <td align="center"  colspan="1" rowspan="2">Paging page replacement</td>
-        <td align="center"  colspan="1" rowspan="2">Process/thread creation/termination</td>
+        <td align="center"  colspan="1" rowspan="2">Process/thread creation & termination</td>
+    </tr>
+    <tr>
+        <td align="center"  colspan="1" rowspan="2">I/O Scheduler</td>
+    </tr>
+    <tr>
+        <td align="center"  colspan="1" rowspan="1">Packet Scheduler</td>
+        <td align="center"  colspan="1" rowspan="1"></td>
+        <td align="center"  colspan="1" rowspan="1"></td>
+    </tr>
+    <tr>
+        <td align="center"  colspan="1">Character device drivers</td>
+        <td align="center"  colspan="1">Network device drivers</td>
+        <td align="center"  colspan="1">Block device drivers</td>
+        <td align="center"  colspan="1">Page Cache</td>
+        <td align="center"  colspan="1">Process Scheduler</td>
     </tr>
 
 
 </table>
-
-### [Network Stack](https://github.com/FXShu/Kernel-notes/wiki/Linux-Network-Stack)
