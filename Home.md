@@ -3,6 +3,10 @@ Reading Experience of Linux Kernel
 
 ### Architecture Of Kernel
 <table>
+    <colgroup>
+        <col style="background-color: #0f0">
+        <col span="2">
+    </colgroup>
     <tr>
         <td align="center" colspan="5" bgcolor=#800000>System Call Interface</td>
     </tr>
