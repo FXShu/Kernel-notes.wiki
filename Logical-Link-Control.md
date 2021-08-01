@@ -240,6 +240,77 @@ out:
     return sap;
 }
 ```
-
 </p>
 </details>
+
+#### SAP Access
+
+
+### Communication between SAP
+The PDU(protocol data unit) transition between SAP can divide to three categories
+<blockquote>
+<details><summary>llc_pdu_type</summary>
+<p>
+
+```c
+#define LLC_DEST_INVALID         0      /* Invalid LLC PDU type */
+#define LLC_DEST_SAP             1      /* Type 1 goes here */
+#define LLC_DEST_CONN            2      /* Type 2 goes here */
+
+#define LLC_U_PDU_CMD_MASK     0xEC /* cmd/rsp mask */
+#define LLC_U_PDU_CMD(pdu)     (pdu->ctrl_1 & LLC_U_PDU_CMD_MASK)
+#define LLC_U_PDU_RSP(pdu)     (pdu->ctrl_1 & LLC_U_PDU_CMD_MASK)
+
+#define LLC_1_PDU_CMD_UI       0x00 /* Type 1 cmds/rsps */
+#define LLC_1_PDU_CMD_XID      0xAC
+#define LLC_1_PDU_CMD_TEST     0xE0
+
+#define LLC_2_PDU_CMD_SABME    0x6C /* Type 2 cmds/rsps */
+#define LLC_2_PDU_CMD_DISC     0x40
+#define LLC_2_PDU_RSP_UA       0x60
+#define LLC_2_PDU_RSP_DM       0x0C
+#define LLC_2_PDU_RSP_FRMR     0x84
+
+static __inline__ int llc_pdu_type(struct sk_buff *skb)
+{
+    int type = LLC_DEST_CONN; /* I-PDU or S-PDU type */
+    struct llc_pdu_sn *pdu = llc_pdu_sn_hdr(skb);
+
+    if ((pdu->ctrl_1 & LLC_PDU_TYPE_MASK) != LLC_PDU_TYPE_U)
+        goto out;
+    switch (LLC_U_PDU_CMD(pdu)) {
+    case LLC_1_PDU_CMD_XID:
+    case LLC_1_PDU_CMD_UI:
+    case LLC_1_PDU_CMD_TEST:
+        type = LLC_DEST_SAP;
+        break;
+    case LLC_2_PDU_CMD_SABME:
+    case LLC_2_PDU_CMD_DISC:
+    case LLC_2_PDU_RSP_UA:
+    case LLC_2_PDU_RSP_DM:
+    case LLC_2_PDU_RSP_FRMR:
+        break;
+    default:
+        type = LLC_DEST_INVALID;
+        break;
+    }
+out:
+    return type;
+}
+```
+</p>
+</details>
+</blockquote>
+
+* Unnumbered Commands (U-PDU)
+    * Unnumbered Information command (UI)
+    * Exchange Identification command (XID)
+    * Test command
+    * Set Asynchronous Balanced Mode Extended command (SABME)
+    * Unnumbered Acknowledgement command (UA)
+    * Disconnected Mode response(DM)
+    * Disconnect command
+    * Frame Reject response (FRMR)
+* Information Transfer Commands (I-PDU)
+* Supervisory Commands (S-PDU)
+### Flow Control
