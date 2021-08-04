@@ -270,9 +270,15 @@ void llc_add_pack(int type, void (*handler)(struct llc_sap *sap, struct sk_buff 
 }
 
 static int __init llc2_init(void) {
+     int rc = proto_register(&llc_proto, 0);
         .
         .
         .
+    rc = sock_register(&llc_ui_family_ops);
+    if (rc) {
+        printk(llc_sock_err_msg);
+        goto out_sysctl;
+     }
     llc_add_pack(LLC_DEST_SAP, llc_sap_handler);
     llc_add_pack(LLC_DEST_CONN, llc_conn_handler);
         .
@@ -294,6 +300,8 @@ config LLC2
        This is a Logical Link Layer type 2, connection oriented support.
         Select this if you want to have support for PF_LLC sockets.
 ```
+Let's talk about the last feature of LLC layer : Flow control
+
 
 #### SAP Access
 
