@@ -258,6 +258,43 @@ out:
 </p>
 </details>
 
+The callback function `llc_rcv` will find the corresponding SAP by the SAP number specific at LLC header first, <br>
+then calling the private receive function which register by `llc_sap_open()`. <br>
+what the interest is `sap_handler` object.  we can find the file `af_llc.c` by tracing the static variable `llc_type_handler` <br>
+
+```c
+void llc_add_pack(int type, void (*handler)(struct llc_sap *sap, struct sk_buff *skb)) {
+    smp_wmb();
+    if (type == LLC_DEST_SAP || type == LLC_DEST_CONN)
+        llc_type_handler[type - 1] = handler;
+}
+
+static int __init llc2_init(void) {
+        .
+        .
+        .
+    llc_add_pack(LLC_DEST_SAP, llc_sap_handler);
+    llc_add_pack(LLC_DEST_CONN, llc_conn_handler);
+        .
+        .
+        .
+}
+```
+According to the Kconfig of LLC module
+``` bash
+# SPDX-License-Identifier: GPL-2.0-only
+config LLC
+    tristate
+    depends on NET
+
+config LLC2
+    tristate "ANSI/IEEE 802.2 LLC type 2 Support"
+    select LLC
+    help
+       This is a Logical Link Layer type 2, connection oriented support.
+        Select this if you want to have support for PF_LLC sockets.
+```
+
 #### SAP Access
 
 
