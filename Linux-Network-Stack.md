@@ -300,8 +300,45 @@ config LLC2
        This is a Logical Link Layer type 2, connection oriented support.
         Select this if you want to have support for PF_LLC sockets.
 ```
-Let's talk about the last feature of LLC layer : Flow control
+Let's talk about the last feature of LLC layer : Flow control <br>
+<blockquote>
+<p>
 
+[sock_register()](https://github.com/FXShu/Kernel-notes/wiki/Linux-Kernel-Socket) process reference <br>
+The `PF_LLC` socket behavior as the following
+```c
+static const struct net_proto_family llc_ui_family_ops = {
+    .family = PF_LLC,
+    .create = llc_ui_create,
+    .owner = THIS_MODULE,
+};
+
+static const struct proto_ops llc_ui_ops = {
+    .family      = PF_LLC,
+    .owner       = THIS_MODULE,
+    .release     = llc_ui_release,                                                         
+    .bind        = llc_ui_bind,
+    .connect     = llc_ui_connect,
+    .socketpair  = sock_no_socketpair,                                                     
+    .accept      = llc_ui_accept,
+    .getname     = llc_ui_getname,                                                         
+    .poll        = datagram_poll,                                                          
+    .ioctl       = llc_ui_ioctl,
+    .listen      = llc_ui_listen,
+    .shutdown    = llc_ui_shutdown,
+    .setsockopt  = llc_ui_setsockopt,                                                      
+    .getsockopt  = llc_ui_getsockopt,                                                      
+    .sendmsg     = llc_ui_sendmsg,                                                         
+    .recvmsg     = llc_ui_recvmsg,                                                         
+    .mmap        = sock_no_mmap,
+    .sendpage    = sock_no_sendpage,
+}
+```
+
+Let's back to the receive handler <br>
+According to the Type of LLC, the callback function will be `llc_sap_handler()` for type 1, `llc_conn_haandler()` for type2.  
+</p>
+</blockquote>
 
 #### SAP Access
 
