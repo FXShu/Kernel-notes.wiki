@@ -300,12 +300,13 @@ config LLC2
        This is a Logical Link Layer type 2, connection oriented support.
         Select this if you want to have support for PF_LLC sockets.
 ```
+#### Data Flow Control
 Let's talk about the last feature of LLC layer : Flow control <br>
-<blockquote>
-<p>
 
 [sock_register()](https://github.com/FXShu/Kernel-notes/wiki/Linux-Kernel-Socket) process reference <br>
-The `PF_LLC` socket behavior as the following
+<details><summary>The `PF_LLC` socket behavior as the following</summary>
+<p>
+
 ```c
 static const struct net_proto_family llc_ui_family_ops = {
     .family = PF_LLC,
@@ -334,12 +335,125 @@ static const struct proto_ops llc_ui_ops = {
     .sendpage    = sock_no_sendpage,
 }
 ```
+</p></details>
 
 Let's back to the receive handler <br>
-According to the Type of LLC, the callback function will be `llc_sap_handler()` for type 1, `llc_conn_haandler()` for type2.  
-</p>
-</blockquote>
+According to the Type of LLC, the callback function will be [llc_sap_handler()](#type1) for type 1(LLC_DEST_SAP), `llc_conn_haandler()` for type2(LLC_DEST_CONN).  <br>
 
+```c
+static __inline__ int llc_pdu_type(struct sk_buff *skb)                                    
+{   
+    int type = LLC_DEST_CONN; /* I-PDU or S-PDU type */                                    
+    struct llc_pdu_sn *pdu = llc_pdu_sn_hdr(skb);                                          
+        
+    if ((pdu->ctrl_1 & LLC_PDU_TYPE_MASK) != LLC_PDU_TYPE_U)                               
+        goto out;
+    switch (LLC_U_PDU_CMD(pdu)) {                                                          
+    case LLC_1_PDU_CMD_XID:
+    case LLC_1_PDU_CMD_UI:                                                                 
+    case LLC_1_PDU_CMD_TEST:                                                               
+        type = LLC_DEST_SAP;
+        break;
+    case LLC_2_PDU_CMD_SABME:                                                              
+    case LLC_2_PDU_CMD_DISC:                                                               
+    case LLC_2_PDU_RSP_UA:                                                                 
+    case LLC_2_PDU_RSP_DM:                                                                 
+    case LLC_2_PDU_RSP_FRMR:                                                               
+        break;
+    default:                                                                               
+        type = LLC_DEST_INVALID;                                                           
+        break;
+    }
+out:                                                                                       
+    return type;                                                                           
+}
+```
+
+ <id="type1">Type 1 (Connectionless Service)
+```c
+void llc_sap_handler(struct *llc_sap *sap, struct sk_buff *skb) {
+    struct llc_addr laddr;
+
+    llc_pdu_decode_da(skb, laddr.mac);
+    llc_pdu_decode_dsap(skb, &laddr.lsap);
+
+    if (is_multicast_ether_addr(laddr.mac)) {
+        llc_sap_mcast(sap, &laddr, skb);
+        kfree_skb(skb);
+    } else {
+        struct sock *sk = llc_lookup_dgram(sap, &laddr);
+        if (sk) {
+            llc_sap_rcv(sap, skb, sk);
+            sock_put(sk);
+        } else
+            kfree_skb(skb)l
+    }
+}
+
+static struct sock *llc_lookup_dgram(struct llc_sap *sap,
+                     const struct llc_addr *laddr)
+{
+    struct sock *rc;
+    struct hlist_nulls_node *node;
+    int slot = llc_sk_laddr_hashfn(sap, laddr);
+    struct hlist_nulls_head *laddr_hb = &sap->sk_laddr_hash[slot];
+
+    rcu_read_lock_bh();
+again: 
+    sk_nulls_for_each_rcu(rc, node, laddr_hb) {
+        if (llc_dgram_match(sap, laddr, rc)) {
+            /* Extra checks required by SLAB_TYPESAFE_BY_RCU */
+            if (unlikely(!refcount_inc_not_zero(&rc->sk_refcnt)))
+                goto again;
+            if (unlikely(llc_sk(rc)->sap != sap ||
+                     !llc_dgram_match(sap, laddr, rc))) {
+                sock_put(rc);
+                continue;
+            }
+            goto found;
+        }
+    }
+    rc = NULL;
+    /*
+     * if the nulls value we got at the end of this lookup is
+     * not the expected one, we must restart lookup.
+     * We probably met an item that was moved to another chain.
+     */
+    if (unlikely(get_nulls_value(node) != slot))
+        goto again;
+found:
+    rcu_read_unlock_bh();
+    return rc;
+} 
+```
+`llc_lookup_dgram()` used to search the matched `struct sock` from the `sk_laddr_hash` at  `llc_sap` structure.
+Let's see how to register sock to SAP structure.
+<details><summary>llc_sap_add_socket</summary>
+<p>
+
+```c
+void llc_sap_add_socket(struct llc_sap *sap, struct sock *sk)
+{
+    struct llc_sock *llc = llc_sk(sk);
+    struct hlist_head *dev_hb = llc_sk_dev_hash(sap, llc->dev->ifindex);
+    struct hlist_nulls_head *laddr_hb = llc_sk_laddr_hash(sap, &llc->laddr);
+            
+    llc_sap_hold(sap);
+    llc_sk(sk)->sap = sap;
+
+    spin_lock_bh(&sap->sk_lock);
+    sock_set_flag(sk, SOCK_RCU_FREE);
+    sap->sk_count++;
+    sk_nulls_add_node_rcu(sk, laddr_hb);
+    hlist_add_head(&llc->dev_hash_node, dev_hb);
+    spin_unlock_bh(&sap->sk_lock);
+}
+```
+</p>
+</details>
+
+* Type 2 (Connection Oriented Service)
+* Type 3 (Connectionless with Acknowledgement Service)
 #### SAP Access
 
 
