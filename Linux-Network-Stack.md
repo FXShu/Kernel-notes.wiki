@@ -15,9 +15,30 @@
 
 ### Logical Link Control
 Logical Link Control(LLC) is a sub-layer of Layer2. LLC provides a abstract interface for upper protocol to interaction with physical network.
-LLC sub-layer provide several service
-* Connection between Upper protocol and MAC sub-layer.
-* Data flow control.
+LLC sub-layer provide several service. <br>
+* Connection between Upper protocol and MAC sub-layer.  <br>
+* Data flow control. <br>
+
+LLC header
+<table>
+    <tr>
+        <td>DSAP</td>
+        <td>SSAP</td>
+        <td align="center">Control Field</td>
+        <td colspan="3" align="center"> Organization Code</td>
+        <td colspan="2" align="center">Type</td>
+    </tr>
+    <tr>
+        <td align="center">0xaa</td>
+        <td align="center">0xaa</td>
+        <td align="center">0x03</td>
+        <td align="center">0x00</td>
+        <td align="center">0x00</td>
+        <td align="center">0x00</td>
+        <td align="center">0x80</td>
+        <td align="center">0x00</td>
+    </tr>
+</table>
 
 #### LLC sub-layer initialize process
 
@@ -338,7 +359,9 @@ static const struct proto_ops llc_ui_ops = {
 </p></details>
 
 Let's back to the receive handler <br>
-According to the Type of LLC, the callback function will be [llc_sap_handler()](#type1) for type 1(LLC_DEST_SAP), `llc_conn_haandler()` for type2(LLC_DEST_CONN).  <br>
+According to the Type of LLC, the callback function will be
+* [llc_sap_handler()](#type1) for type 1(LLC_DEST_SAP)
+* `llc_conn_haandler()` for type2(LLC_DEST_CONN).  <br>
 
 ```c
 static __inline__ int llc_pdu_type(struct sk_buff *skb)                                    
@@ -369,7 +392,13 @@ out:
 }
 ```
 
- <id="type1">Type 1 (Connectionless Service)
+ <h5 id="type1">Type 1 (Connectionless Service)</h5>
+
+When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command
+* Unnumbered Information (UI)
+* XID
+* TEST
+
 ```c
 void llc_sap_handler(struct *llc_sap *sap, struct sk_buff *skb) {
     struct llc_addr laddr;
@@ -452,6 +481,41 @@ void llc_sap_add_socket(struct llc_sap *sap, struct sock *sk)
 </p>
 </details>
 
+If the sock is registered, calling `llc_sap_rcv()` to handle the message
+<details><summary>llc_sap_rcv</summary>
+<p>
+
+```c
+static void llc_sap_rcv(struct llc_sap *sap, struct sk_buff *skb, strcut sock *sk) {
+    struct llc_sap_state_ev *ev = llc_sap_ev(skb);
+
+    ev->type = LLC_SAP_EV_TYPE_PDU;
+    ev->reason = 0;
+    skb_orphan(skb);
+    sock_hold(sk);
+    skb->sk = sk;
+    skb->destructor = sock_efree;
+    llc_sap_state_process(sap, skb);
+}
+
+static void llc_sap_state_process(struct llc_sap *sap, struct sk_buff *skb) {
+    struct llc_sap_state_ev *ev = llc_sap_ev(skb);
+
+    ev->ind_cfm_flag = 0;
+    llc_sap_next_state(sap, skb);
+
+    if (ev->ind_cfm_flag == LLC_IND && skb->sk->sk_state != TCP_LISTEN) {
+        llc_save_primitive(skb->sk, skb, ev->prim);
+
+        /* queue skb to the user */
+        if (sock_queue_rcv_skb(skb->sk, skb) == 0)
+            return;
+    }
+    kfree_skb(skb);
+}
+```
+</p>
+<details>
 * Type 2 (Connection Oriented Service)
 * Type 3 (Connectionless with Acknowledgement Service)
 #### SAP Access
