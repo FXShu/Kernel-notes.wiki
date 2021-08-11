@@ -361,7 +361,7 @@ static const struct proto_ops llc_ui_ops = {
 Let's back to the receive handler <br>
 According to the Type of LLC, the callback function will be
 * [llc_sap_handler()](#type1) for type 1(LLC_DEST_SAP)
-* `llc_conn_haandler()` for type2(LLC_DEST_CONN).  <br>
+* [llc_conn_handler()](#type2) for type2(LLC_DEST_CONN).  <br>
 
 ```c
 static __inline__ int llc_pdu_type(struct sk_buff *skb)                                    
@@ -393,11 +393,6 @@ out:
 ```
 
  <h5 id="type1">Type 1 (Connectionless Service)</h5>
-
-When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command
-* Unnumbered Information (UI)
-* XID
-* TEST
 
 ```c
 void llc_sap_handler(struct *llc_sap *sap, struct sk_buff *skb) {
@@ -515,9 +510,72 @@ static void llc_sap_state_process(struct llc_sap *sap, struct sk_buff *skb) {
 }
 ```
 </p>
-<details>
-* Type 2 (Connection Oriented Service)
-* Type 3 (Connectionless with Acknowledgement Service)
+</details>
+
+When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command
+* Unnumbered Information (UI) <br>
+    LLC sender use UI command to send data. the item DSAP at LLC-PDU can be personal, group or broadcast address.
+    UI command without sequence, each packet is individual.
+* XID
+    Sender use XID command to ask LLC group or personal address at type 1 service.
+    Receiver response by XID command with personal address.
+* TEST
+    Sender use TEST command to check the link status. Receiver response by TEST command also.
+
+kernel use `llc_sap_next_state()` to check the type of command.
+<details><summary>llc_sap_next_state</summary>
+<p>
+
+```c
+static int llc_sap_next_state(struct llc_sap *sap, struct sk_buff *skb) {
+    int rc = 1;
+    struct llc_sap_state_trans *trans;
+
+    if (sap->state > LLC_NR_SAP_STATES)
+        goto out;
+    trans = llc_find_sap_trans(sap, skb);
+    if (!trans)
+        goto out;
+    rc = llc_exec_sap_trans_actions(sap, trans, skb);
+    if (rc)
+        goto out;
+    sap->state = trans->next_state;
+out:
+    return rc;
+}
+
+static struct llc_sap_state_trans *llc_find_sap_trans(struct llc_sap *sap, struct sk_buff *skb) {
+    int i = 0;
+    struct llc_sap_state_trans *rc =NULL;
+    struct llc_sap_state_trans **next_trans;
+    struct llc_sap_state *curr_state = &llc_sap_state_table[sap->state - 1];
+
+    for (next_trans = curr_state->transitions; next_trans[i]->ev; i++)
+        if (!next_trans[i]->ev(sap, skb)) {
+            rc = next_trans[i];
+            break;
+        }
+    return rc;
+}
+
+static struct llc_sap_state_trans *llc_sap_active_state_transitions[] = {
+    [0] = &llc_sap_active_state_trans_2,
+    [1] = &llc_sap_active_state_trans_1, /* UI command received */
+    [2] = &llc_sap_active_state_trans_3, /* XID command sending */
+    [3] = &llc_sap_active_state_trans_4, /* XID command received */
+    [4] = &llc_sap_active_state_trans_5, /* XID response received */
+    [5] = &llc_sap_active_state_trans_6, /*TEST command sending*/
+    [6] = &llc_sap_active_state_trans_7, /* TEST command received */
+    [7] = &llc_sap_active_state_trans_8, /* TEST response received */
+    [8] = &llc_sap_active_state_trans_9, /* transit sap status to inactive from active. */
+    [9] = &llc_sap_state_trans_end,
+};
+```
+</p></details>
+
+
+
+<h5 id="type2"> Type 2 (Connection Oriented Service)</h5>
 #### SAP Access
 
 
