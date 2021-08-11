@@ -512,7 +512,8 @@ static void llc_sap_state_process(struct llc_sap *sap, struct sk_buff *skb) {
 </p>
 </details>
 
-When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command
+When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command.<br>
+Kernel use `llc_sap_next_state()` to check the type of command.<br>
 <details><summary>llc_sap_next_state</summary>
 <p>
 
@@ -733,10 +734,8 @@ int llc_sap_action_xid_ind(struct llc_sap *sap, struct sk_buff *skb) {
 
 * TEST <br>
     Sender use TEST command to check the link status. Receiver response by TEST command also. <br>
-
-kernel use `llc_sap_next_state()` to check the type of command.
-
-
+    `TEST` format packet handler is similar with `XID` format packet.
+ 
 <h5 id="type2"> Type 2 (Connection Oriented Service)</h5>
 #### SAP Access
 
