@@ -284,12 +284,6 @@ then calling the private receive function which register by `llc_sap_open()`. <b
 what the interest is `sap_handler` object.  we can find the file `af_llc.c` by tracing the static variable `llc_type_handler` <br>
 
 ```c
-void llc_add_pack(int type, void (*handler)(struct llc_sap *sap, struct sk_buff *skb)) {
-    smp_wmb();
-    if (type == LLC_DEST_SAP || type == LLC_DEST_CONN)
-        llc_type_handler[type - 1] = handler;
-}
-
 static int __init llc2_init(void) {
      int rc = proto_register(&llc_proto, 0);
         .
@@ -305,6 +299,12 @@ static int __init llc2_init(void) {
         .
         .
         .
+}
+
+void llc_add_pack(int type, void (*handler)(struct llc_sap *sap, struct sk_buff *skb)) {
+    smp_wmb();
+    if (type == LLC_DEST_SAP || type == LLC_DEST_CONN)
+        llc_type_handler[type - 1] = handler;
 }
 ```
 According to the Kconfig of LLC module
@@ -737,76 +737,11 @@ int llc_sap_action_xid_ind(struct llc_sap *sap, struct sk_buff *skb) {
     `TEST` format packet handler is similar with `XID` format packet.
  
 <h5 id="type2"> Type 2 (Connection Oriented Service)</h5>
-#### SAP Access
-
-
-#### Communication between SAP
-The PDU(protocol data unit) transition between SAP can divide to three categories
-<blockquote>
-<details><summary>llc_pdu_type</summary>
-<p>
-
 ```c
-#define LLC_DEST_INVALID         0      /* Invalid LLC PDU type */
-#define LLC_DEST_SAP             1      /* Type 1 goes here */
-#define LLC_DEST_CONN            2      /* Type 2 goes here */
+void llc_conn_handler(struct llc_sap *sap, struct sk_buff *skb) {
+     struct llc_addr saddr, daddr;
+    struct sock *sk;
 
-#define LLC_U_PDU_CMD_MASK     0xEC /* cmd/rsp mask */
-#define LLC_U_PDU_CMD(pdu)     (pdu->ctrl_1 & LLC_U_PDU_CMD_MASK)
-#define LLC_U_PDU_RSP(pdu)     (pdu->ctrl_1 & LLC_U_PDU_CMD_MASK)
-
-#define LLC_1_PDU_CMD_UI       0x00 /* Type 1 cmds/rsps */
-#define LLC_1_PDU_CMD_XID      0xAC
-#define LLC_1_PDU_CMD_TEST     0xE0
-
-#define LLC_2_PDU_CMD_SABME    0x6C /* Type 2 cmds/rsps */
-#define LLC_2_PDU_CMD_DISC     0x40
-#define LLC_2_PDU_RSP_UA       0x60
-#define LLC_2_PDU_RSP_DM       0x0C
-#define LLC_2_PDU_RSP_FRMR     0x84
-
-static __inline__ int llc_pdu_type(struct sk_buff *skb)
-{
-    int type = LLC_DEST_CONN; /* I-PDU or S-PDU type */
-    struct llc_pdu_sn *pdu = llc_pdu_sn_hdr(skb);
-
-    if ((pdu->ctrl_1 & LLC_PDU_TYPE_MASK) != LLC_PDU_TYPE_U)
-        goto out;
-    switch (LLC_U_PDU_CMD(pdu)) {
-    case LLC_1_PDU_CMD_XID:
-    case LLC_1_PDU_CMD_UI:
-    case LLC_1_PDU_CMD_TEST:
-        type = LLC_DEST_SAP;
-        break;
-    case LLC_2_PDU_CMD_SABME:
-    case LLC_2_PDU_CMD_DISC:
-    case LLC_2_PDU_RSP_UA:
-    case LLC_2_PDU_RSP_DM:
-    case LLC_2_PDU_RSP_FRMR:
-        break;
-    default:
-        type = LLC_DEST_INVALID;
-        break;
-    }
-out:
-    return type;
+    llc_pdu_decode_sa(skb, saddr,mac);
 }
 ```
-</p>
-</details>
-</blockquote>
-
-* Unnumbered Commands (U-PDU)
-    * Unnumbered Information command (UI)
-    * Exchange Identification command (XID)
-    * Test command
-    * Set Asynchronous Balanced Mode Extended command (SABME)
-    * Unnumbered Acknowledgement command (UA)
-    * Disconnected Mode response(DM)
-    * Disconnect command
-    * Frame Reject response (FRMR)
-* Information Transfer Commands (I-PDU)
-* Supervisory Commands (S-PDU)
-#### Flow Control
-
-### Media Access Control 
