@@ -513,16 +513,6 @@ static void llc_sap_state_process(struct llc_sap *sap, struct sk_buff *skb) {
 </details>
 
 When the Upper layer protocol use LLC type 1 service, LLC will use the following `U-format` command
-* Unnumbered Information (UI) <br>
-    LLC sender use UI command to send data. the item DSAP at LLC-PDU can be personal, group or broadcast address.
-    UI command without sequence, each packet is individual.
-* XID
-    Sender use XID command to ask LLC group or personal address at type 1 service.
-    Receiver response by XID command with personal address.
-* TEST
-    Sender use TEST command to check the link status. Receiver response by TEST command also.
-
-kernel use `llc_sap_next_state()` to check the type of command.
 <details><summary>llc_sap_next_state</summary>
 <p>
 
@@ -570,9 +560,181 @@ static struct llc_sap_state_trans *llc_sap_active_state_transitions[] = {
     [8] = &llc_sap_active_state_trans_9, /* transit sap status to inactive from active. */
     [9] = &llc_sap_state_trans_end,
 };
+
+static int llc_exec_sap_trans_actions(struct llc_sap *sap, struct llc_sap_state_trans *trans, struct sk_buff *skb) {
+    int rc = 0;
+    const llc_sap_action_t *next_action = trans->ev_actions;
+
+    for (; next_action && *next_action; next_action++)
+        if ((*next_action)(sap, skb))
+            rc = 1;
+    return rc;
+}
 ```
 </p></details>
 
+* **Unnumbered Information (UI)** <br>
+    LLC sender use UI command to send data. the item DSAP at LLC-PDU can be personal, group or broadcast address.<br>
+    UI command without sequence, each packet is individual. <br>
+```c
+static struct llc_sap_state_trans llc_sap_active_state_trans_1 = {
+    .ev                  = llc_sap_ex_ui,
+    .next_state = LLC_SAP_STATE_ACTIVE,
+    .ev_actions = llc_sap_active_state_actions_1,
+}
+
+static const llc_sap_action_t llc_sap_active_state_actions_1[] = {
+    [0] = llc_sap_action_unitdata_ind.
+    [1] = NULL,
+};
+
+int llc_sap_action_unitdata_ind(struct llc_sap *sap, struct sk_buff *skb) {
+    llc_sap_rtn_pdu(sap, skb);
+    return 0;
+}
+
+void llc_sap_rtn_pdu(struct llc_sap *sap, struct sk_buff *skb) {
+    struct llc_sap_state_ev *ev = llc_sap_ev(skb);
+    struct llc_pdu_un *pdu = llc_pdu_un_hdr(skb);
+
+    switch(LLC_UP_PDU_RSP(pdu)) {
+    case LLC_1_PDU_CMD_TEST:
+         ev->prim = LLC_TEST_PRIM; break;
+    case LLC_1_PDU_CMD_XID:
+         ev->prim = LLC_XID_PRIM; break;
+    case LLC_1_PDU_CMD_UI:
+         ev->prim = LLC_DATAUNIT_PRIM; break;
+    }
+    /* flag which use to mark this packet should notify user-space daemon.
+     * use llc_sap_state_process() for more information.
+     */
+    ev->ind_cfm_flag = LLC_IND; // flag which use to mark this packet should notify usr-space daemon.
+}
+```
+
+* **XID** <br>
+    Sender use XID command to ask LLC group or personal address at type 1 service. <br>
+    Receiver response by XID command with personal address. <br>
+
+<blockquote>
+
+* Sending XID command
+```c
+/* llc_sap_active_state_trans_3 used when kernel try to send XID command packet */
+ static struct llc_sap_state_trans llc_sap_active_state_trans_3 = {
+     .ev                  = llc_sap_ev_xid_req,
+     .next_state = LLC_SAP_STATE_ACTIVE,
+     .ev_actions = llc_sap_active_state_action_3,
+ };
+static const llc_sap_action_t llc_sap_active_state_actions_3[] = {
+    [0] = llc_sap_actcion_send_xid_c,
+    [1] = NULL,
+};
+ ```
+
+<blockqoute>
+<details><summary>llc_sap_action_send_xid_c</summary>
+<p>
+
+```c
+int llc_sap_action_send_xid_c(struct llc_sap *sap, struct sk_buff *skb) {
+    struct llc_sap_state_ev *ev = llc_sap_ev(skb);
+    int rc;
+
+    llc_pdu_header_init(skb, LLC_PDU_TYPE_U, ev->saddr.lsap, ev->daddr.lsap, LLC_PDU_CMD);
+    llc_pdu_init_as_xid_cmd(skb, LLC_XID_NULL_CLASS_2, 0);
+    rc = llc_mac_hdr_init(skb, ev->saddr.mac, ev->daddr.mac);
+    if(likely(!rc)) {
+        skb_get(skb);
+        rc = dev_queue_xmit(skb);
+    }
+    return rc;
+}
+```
+</p></details>
+</blockquote>
+</blockquote>
+<blockquote>
+
+* Received XID command
+```c
+/* llc_sap_active_state_trans_4 used when kernel received  XID command packet */
+static struct llc_sap_state_trans llc_sap_active_state_trans_4 = {
+    .ev                  = llc_sap_ev_xid_c,
+    .next_state = LLC_SAP_STATE_ACTIVE,
+    .ev_actions = llc_sap_active_state_action_4,
+};
+static const llc_sap_action_t llc_sap_active_state_action_4[] = {
+    [0] = llc_sap_action_send_xid_r,
+    [1] = NULL;
+}
+```
+
+<blockquote>
+
+<details><summary>llc_sap_action_send_xid_r</summary>
+<p>
+
+```c
+int llc_sap_action_send_xid_r(struct llc_sap *sap, struct sk_buff *skb) {
+    u8 mac_da[ETH_ALEN], mac_sa[ETH_ALEN], dsap;
+    int rc = 1;
+    struct sk_buff *nskb;
+
+    llc_pdu_decode_sa(skb, mac_da);
+    llc_pdu_decode_da(skb, mac_da);
+    llc_pdu_decode_ssap(skb, mac_da);
+    nskb = llc_alloc_frame(NULL, skb->dev, LLC_PDU_TYPE_U, sizeof(struct llc_xid_info));
+    if (!nskb)
+        goto out;
+    llc_pdu_header_init(nskb, LLC_PDU_TYPE_U, sap->laddr.lsap, dsap, LLC_PDU_RSP);
+    llc_pdu_init_as_xid_rsp(nskb, LLC_XID_NULL_CLASS_2, 0);
+    rc = llc_mac_hdr_init(nskb, mac_sa, mac_da);
+    if (likely(!rc))
+        rc = dev_queue_xmit(nskb);
+out:
+    return rc;
+}
+```
+</p></details>
+</blockquote>
+</blockquote>
+<blockquote>
+
+* Received XID response
+
+```c
+/* llc_sap_active_state_trans_5 used when kernel received  XID response packet */
+static struct llc_sap_state_trans llc_sap_active_state_trans_5 = {
+    .ev                  = llc_sap_ev_xid_r,
+    .next_state = LLC_SAP_STATE_ACTIVE,
+    .ev_actions = llc_sap_active_state_action_5,
+};
+
+static struct llc_sap_state_trans llc_sap_active_state_trans_5 = {
+    [0] = llc_sap_action_xid_ind,
+    [1] = NULL,
+};
+```
+
+<blockqoute>
+<details><summary>llc_sap_action_xid_ind</summary>
+<p>
+
+```c
+int llc_sap_action_xid_ind(struct llc_sap *sap, struct sk_buff *skb) {
+    llc_sap_rtn_pdu(sap, skb);
+    return 0;
+}
+```
+</p></details>
+</blockqoute>
+</blockquote>
+
+* TEST <br>
+    Sender use TEST command to check the link status. Receiver response by TEST command also. <br>
+
+kernel use `llc_sap_next_state()` to check the type of command.
 
 
 <h5 id="type2"> Type 2 (Connection Oriented Service)</h5>
