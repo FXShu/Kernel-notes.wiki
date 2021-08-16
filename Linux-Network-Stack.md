@@ -737,11 +737,270 @@ int llc_sap_action_xid_ind(struct llc_sap *sap, struct sk_buff *skb) {
     `TEST` format packet handler is similar with `XID` format packet.
  
 <h5 id="type2"> Type 2 (Connection Oriented Service)</h5>
+
+<details><summary>llc_conn_handler</summary>
+<p>
+
 ```c
 void llc_conn_handler(struct llc_sap *sap, struct sk_buff *skb) {
      struct llc_addr saddr, daddr;
     struct sock *sk;
 
-    llc_pdu_decode_sa(skb, saddr,mac);
+    llc_pdu_decode_sa(skb, saddr.mac);
+    llc_pdu_decode_ssap(skb, &saddr.lsap);
+    llc_pdu_decode_da(skb, daddr.mac);
+    llc_pdu_decode_dsap(skb, &daddr.lsap);
+
+    sk = __llc_lookup(sap, &saddr, &daddr);
+    if (!sk)
+        goto drop;
+
+    bh_lock_sock(sk);
+    if (unlikely(sk->sk_state == TCP_LISTEN)) {
+        struct sock *newsk = llc_create_incoming_sock(sk, skb->dev, &saddr, &daddr);
+        if (!newsk)
+            goto drop_unlock;
+        skb_set_owner_r(skb, newsk);
+    } else {
+        skb_orpah(skb);
+        sock_hold(sk);
+        skb->sk = sk;
+        skb->destructor = sock_efree;
+    }
+    if (!sock_owned_by_user(sk))
+        llc_conn_rcv(sk, skb);
+    else {
+        dprintk("%s: adding to backlog...\n" __func__);
+        llc_set_backlog_type(skb, LLC_PACKET);
+        if (sk_add_backlog(sk, skb, READ_ONCE(sk->sk_rcvbuf)))
+            goto drop_unlock;
+    }
+out:
+    bh_unlock_sock(sk);
+    sock_put(sk);
+    return;
+drop:
+    kfree_skb(skb);
+    return;
+drop_unlock
+    kfree_skb(skb);
+    goto out;
+} 
+
+static struct sock *__llc_lookup(struct llc_sap *sap, struct llc_addr *daddr, struct llc_addr *laddr) {
+    struct sock *sk = __llc_lookup_established(sap, daddr, laddr);
+
+    return sk ? : llc_lookup_listener(sap, laddr);
+}
+
+static struct sock *llc_lookup_established(struct llc_sap *sap,
+                     const struct llc_addr *laddr)
+{
+    struct sock *rc;
+    struct hlist_nulls_node *node;
+    int slot = llc_sk_laddr_hashfn(sap, laddr);
+    struct hlist_nulls_head *laddr_hb = &sap->sk_laddr_hash[slot];
+
+    rcu_read_lock_bh();
+again: 
+    sk_nulls_for_each_rcu(rc, node, laddr_hb) {
+        if (llc_estab_match(sap, laddr, rc)) {
+            /* Extra checks required by SLAB_TYPESAFE_BY_RCU */
+            if (unlikely(!refcount_inc_not_zero(&rc->sk_refcnt)))
+                goto again;
+            if (unlikely(llc_sk(rc)->sap != sap ||
+                     !llc_dgram_match(sap, laddr, rc))) {
+                sock_put(rc);
+                continue;
+            }
+            goto found;
+        }
+    }
+    rc = NULL;
+    /*
+     * if the nulls value we got at the end of this lookup is
+     * not the expected one, we must restart lookup.
+     * We probably met an item that was moved to another chain.
+     */
+    if (unlikely(get_nulls_value(node) != slot))
+        goto again;
+found:
+    rcu_read_unlock_bh();
+    return rc;
+} 
+```
+</p></details>
+
+<details><summary>llc_conn_rcv</summary>
+<p>
+
+```c
+static int llc_conn_rcv(struct sock *sk, struct sk_buff *skb) {
+    struct llc_conn_state_ev *ev = llc_conn_ev(skb);
+
+    ev->type = LLC_CONN_EV_TYPE_PDU;
+    ev->reason = 0;
+    return llc_conn_state_process(sk, skb);
+}
+
+int llc_conn_state_process(struct sock *sk, struct sk_buff *skb) {
+    int rc;
+    struct llc_sock *llc = llc_sk(skb->sk);
+    struct llc_conn_state_ev *ev = llc_conn_ev(skb);
+
+    ev->ind_prim = ev->cfm_prim = 0;
+    rc = llc_conn_service(skb->sk, skb);
+    if (unlikely(rc != 0)) {
+        printk(KERN_ERR "%s: llc_conn_service failed\n", __func__);
+        goto out_skb_put;
+    }
+
+    switch (ev->ind_prim) {
+    case LLC_DATA_PRIM:
+        skb_get(skb);
+        llc_save_primitive(sk, skb, LLC_DATA_PRIM);
+        if (unlikely(sock_queue_rcv_skb(sk, skb))) {
+            /* shouldn't happen */
+            printk(KERN_ERR "%s: sock_queue_rcv_skb failed\n", __func__);
+            kfree_skb(skb);
+        }
+        break;
+    case LLC_CONN_PRIM:
+        /* can't be sock_queue_rcv_skb, because we have to leave the
+          *  skb->sk pointing to the newly created struct sock in llc_conn_handler.
+          */
+        skb_get(skb);
+        skb_queue_tail(&sk->sk_receive_queue, skb);
+        sk->sk_state_change(sk);
+        break;
+    case LLC_DISC_PRIM:
+        sock_hold(sk);
+        if (sk->sk_type = SOCK_STREAM &&
+                sk->sk_state = TCP_ESTABLISHED) {
+            sk->sk_shutdown          = SHUTDOWN_MASK;
+            sk->sk_socket->state   = SS_UNCONNECTED;
+            sk->sk_state                     = TCP_CLOSE;
+            if (!sock_flag(sk, SOCK_DEAD)) {
+                sock_set_flag(sk, SOCK_DEAD);
+                sk->sk_state_change(sk);
+            }
+        }
+        sock_put(sk);
+        break;
+    case LLC_RESET_PRIM:
+        printk(KERN_INFO "%s: received a reset ind!\n", __func__);
+        break;
+    default:
+        if (ev->ind_prim)
+            printk(KERN_INFO "%s: received unknow %d prim\n", __func__, ev->ind_prim);
+        break;
+    }
+
+    switch(ev->cfm_prim)
+    case LLC_DATA_PRIM:                                                                        
+        if (!llc_data_accept_state(llc->state))                                                
+            sk->sk_write_space(sk);                                                            
+        else                                                                                   
+            rc = llc->failed_data_req = 1;                                                     
+        break;                                                                                 
+    case LLC_CONN_PRIM:                                                                        
+        if (sk->sk_type == SOCK_STREAM &&                                                      
+            sk->sk_state == TCP_SYN_SENT) {                                                    
+            if (ev->status) {                                                                  
+                sk->sk_socket->state = SS_UNCONNECTED;                                         
+                sk->sk_state         = TCP_CLOSE;                                              
+            } else {                                                                           
+                sk->sk_socket->state = SS_CONNECTED;                                           
+                sk->sk_state         = TCP_ESTABLISHED;                                        
+            }                                                                                  
+            sk->sk_state_change(sk);                                                           
+        }                                                                                      
+        break;                                                                                 
+    case LLC_DISC_PRIM:                                                                        
+        sock_hold(sk);                                                                         
+        if (sk->sk_type == SOCK_STREAM && sk->sk_state == TCP_CLOSING) {                       
+            sk->sk_socket->state = SS_UNCONNECTED;                                             
+            sk->sk_state         = TCP_CLOSE;                                                  
+            sk->sk_state_change(sk);                                                           
+        }                                                                                      
+        sock_put(sk);                                                                          
+        break;                                                                                 
+    case LLC_RESET_PRIM:                                                                       
+        /*                                                                                     
+         * FIXME:                                                                              
+         * RESET is not being notified to upper layers for now                                 
+         */                                                                                    
+        printk(KERN_INFO "%s: received a reset conf!\n", __func__);                            
+        break;                                                                                 
+    default:
+        if (ev->cfm_prim)                                                                      
+            printk(KERN_INFO "%s: received unknown %d prim!\n",                                
+                    __func__, ev->cfm_prim);                                                   
+        /* No confirmation */
+        break;
+    }
+out_skb_put:
+    kfree_skb(skb);
+    return rc;
+}
+```
+</p></details>
+
+### ISSUE
+The behavior of Type 2 LLC service similar with TCP service. The listener socket will be created first, and create new socket when link is establishing. <br>
+ ```c
+static struct sock *llc_lookup_established(struct llc_sap *sap,
+                     const struct llc_addr *laddr)
+{
+    struct sock *rc;
+    struct hlist_nulls_node *node;
+    int slot = llc_sk_laddr_hashfn(sap, laddr);
+    struct hlist_nulls_head *laddr_hb = &sap->sk_laddr_hash[slot];
+
+    rcu_read_lock_bh();
+again: 
+    sk_nulls_for_each_rcu(rc, node, laddr_hb) {
+        if (llc_estab_match(sap, laddr, rc)) {
+            /* Extra checks required by SLAB_TYPESAFE_BY_RCU */
+            if (unlikely(!refcount_inc_not_zero(&rc->sk_refcnt)))
+                goto again;
+            if (unlikely(llc_sk(rc)->sap != sap ||
+                     !llc_dgram_match(sap, laddr, rc))) {
+                sock_put(rc);
+                continue;
+            }
+            goto found;
+        }
+    }
+    rc = NULL;
+    /*
+     * if the nulls value we got at the end of this lookup is
+     * not the expected one, we must restart lookup.
+     * We probably met an item that was moved to another chain.
+     */
+    if (unlikely(get_nulls_value(node) != slot))
+        goto again;
+found:
+    rcu_read_unlock_bh();
+    return rc;
+} 
+```
+The question is even the new socket is created, how can kernel search the correct sock struct instead of listener sock with the same lsap and dsap ? <br>
+```c
+static struct sock *llc_create_incoming_sock(struct sock *sk, struct net_device *dev, struct llc_addr *saddr, struct llc_addr *daddr) {
+    struct sock *newsk = llc_sk_alloc(sock_net(sk), sk->sk_family, GFP_ATOMIC, sk->sk_prot, 0);
+    struct llc_sock *newllc, *llc = llc_sk(sk);
+
+    if(!newsk)
+        goto out;
+    newllc = llc_sk(newsk);
+    memcpy(&newllc->laddr, daddr, sizeof(newllc->laddr));
+    memcpy(&newllc->daddr, saddr, sizeof(newllc->daddr));
+    newllc->dev = dev;
+    dev_hold(dev);
+    llc_sap_add_socket(llc->sap, newsk);
+    llc_sap_hold(llc->sap);
+out:
+    return newsk;
 }
 ```
