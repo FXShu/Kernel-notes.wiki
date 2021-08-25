@@ -944,7 +944,218 @@ out_skb_put:
     return rc;
 }
 ```
+
+LLC socket will find the corresponding transitions by calling `llc_qualify_conn_ev()` then execute the action by calling `llc_exec_conn_trans_actions()` at the function `llc_conn_service()`. <br>
+```c
+static int llc_conn_service(struct sock *sk, struct sk_buff *skb) {
+    int rc = 1;
+    struct llc_sock *llc = llc_sk(sk);
+    struct llc_conn_state_trans *trans;
+
+    if (llc->state > NBR_CONN_STATES)
+        goto out;
+
+    rc = 0;
+    trans = llc_qualify_conn_ev(sk, skb);
+    if (trans) {
+        rc = llc_exec_conn_trans_actions(sk, trans, skb);
+        if (!rc && trans->next_state != NO_STATE_CHANGE) {
+            llc->state = trans->next_state;
+            if (!llc_data_accept_state(llc->state))
+                sk->sk_state_change(sk);
+        }
+    }
+out:
+    return rc;
+}
+
+static struct llc_conn_state_trans *llc_qualify_conn_ev(struct sock *sk, struct sk_buff *skb) {
+    struct llc_conn_trans **next;
+    const llc_conn_ev_qfyr_t *next_qualifier;
+    struct llc_conn_state_ev *ev = llc_conn_ev(skb);
+    struct llc_sock *llc = llc_sk(sk);
+    struct llc_c
+static int llc_onn_state *curr_state = &llc_conn_state_table[llc->state - 1];
+
+    for (next_trans = curr_state->transitions + llc_find_offset(llc->state - 1, ev->type);
+                (*next_trans)->ev; next_trans++) {
+        if (!((*next->trans)->ev)(sk, skb)) {
+            for (next_qualifier = (*next_trans)->ev_qualifiers; next_qualifier && *next_qualifier && !(*next_qualifier)(sk, skb); next_qualifier++)
+                /*do nothing*/;
+
+            if (!next_qualifier || !*next_qualifier)
+                return *next_trans;
+        }
+    }
+    return NULL;
+}
+
+static int llc_exec_conn_trans_actions(struct sock *sk, struct llc_conn_state_trans *trans, struct sk_buff *skb) {
+    int rc = 0;
+    const llc_conn_action_t *next_action;
+
+    for (next_action = trans->ev_actions; next_action && *next_action; next_action++) {
+        int rc2 = (*next_action)(sk, skb);
+
+        if (rc2 == 2) {
+            rc = rc2;
+            break;
+        } else if (rc2)
+            rc =1;
+    }
+    return rc;
+}
+```
 </p></details>
+
+Let's see how the type2 connection was established by LLC protocol. <br>
+![LLC_type2_connection_establish](https://user-images.githubusercontent.com/47552599/130748546-66ee0588-0be4-44a6-ab9c-d76474f1ac2f.png)
+
+<details><summary>Active connect</summary>
+system_call(connect) -> llc_ui_connect() -> llc_establish_connection()
+<p>
+
+```c
+int llc_establish_connection(struct sock *sk, u8 *lmac, u8 *dmac, u8 dsap) {
+    int rc = -EISCONN;
+    struct llc_addr laddr, daddr;
+    struct sk_buff *skb;
+    struct llc_sock *llc = llc_sk(sk);
+    struct sock *existing;
+
+    laddr.lsap = llc->sap->laddr.lsap;
+    daddr.lsap = dsap;
+    memcpy(daddr.mac, dmac, sizeof(daddr.mac));
+    memcpy(laddr.mac, lmac, sizeof(laddr.mac));
+    existing = llc_lookup_established(llc->sap, &daddr, &laddr);
+    if (existing) {
+        if (existing->sk_statte == TCP_ESTABLISHED) {
+            sk = existing;
+            goto out_put;
+        } else
+            sock_put(existing);
+    }
+    sock_hold(sk);
+    rc = -ENOMEM;
+    skb = alloc_skb(0, GFP_ATOMIC);
+    if (skb) {
+        struct llc_conn_state ev *ev = llc_conn_ev(skb);
+        ev->type = LLC_CONN_EV_TYPR_PRIM;
+        ev->prim = LLC_CONN_PRIM;
+        ev->prim_type = LLC_PRIM_TYPE_REQ;
+        skb_set_owner_w(skb, sk);
+        rc = llc_conn_state_process(sk, skb);
+    }
+out_put:
+    sock_put(sk);
+    return rc;
+}
+```
+According to the `ev->type(LLC_CONN_EV_TYPE_PRIM)` and the `llc->state(LLC_CONN_STATE_ADM)`, the corresponding transition is `llc_adm_state_trans_1`
+```c
+static struct llc_conn_state_trans llc_adm_state_trans_1 = {
+    .ev                           = llc_conn_ev_conn_req,
+    .next_state          = LLC_CONN_STATE_SETUP,
+    .ev_qualifiers     = NONE,
+    .ev_actions         = llc_adm_actions_1,
+};
+
+static const llc_conn_action_t llc_adm_actions_1[] = {
+    [0] = llc_conn_ac_send_sabme_cmd_p_set_x, /* send SAME to specific SAP */
+    [1] = llc_conn_ac_start_ack_timer,
+    [2] = llc_conn_ac_set_retry_cnt_0,
+    [3] = llc_conn_ac_set_s_flag_0,
+    [4] = NULL,
+}
+
+int llc_conn_ac_send_sabme_cmd_p_set_x(struct sock *sk, struct sk_buff *skb) {
+    int rc = -ENOBUFS;
+    struct llc_sock *llc = llc_sk(sk);
+    struct sk_buff *nskb = llc_alloc_frame(sk, llc->dev, LLC_PDU_TYPE_U, 0);
+
+    if (nskb) {
+        struct llc_sap *sap = llc->sap;
+        u8 *dmac = llc->daddr.mac;
+
+        if (llc->dev->flags & IFF_LOOPBACK)
+            dmac = llc->dev->dev_addr;
+        llc_pdu_header_init(nskb, LLC_PDU_TYPE_U, sap->laddr.lsap, llc->daddr.lsap, LLC_PDU_CMD);
+        llc_pdu_init_as_sabme_cmd(nskb, 1);
+        rc = llc_mac_hdr_init(nskb, llc->dev->dev_addr, dmac);
+        if (unlikely(rc))
+            goto free;
+        llc_conn_send_pdu(sk, nskb);
+        llc_conn_set_p_flag(sk, 1);
+    }
+out:
+    return rc;
+free:
+    kfree_skb(nskb);
+    goto out;
+}
+```
+</p></details>
+
+<details><summary>SAME receive handle</summary>
+<p>
+
+llc_conn_rcv() -> llc_conn_state_process() -> llc->conn_service() <br>
+According to the `llc->state(LLC_CONN_STATE_ADM)` and `ev->type(LLC_CONN_EV_TYPE_PDU)`, the transition is `llc_adm_state_trans_2`<br>
+```c
+static struct llc_conn_state_trans llc_adm_state_trans_2 = {
+    .ev                           = llc_conn_ev_rx_sabme_cmd_pbit_set_x,
+    .next_state          = LLC_CONN_STATE_NORMAL,
+    .ev_qualifiers     = NONE,
+    .ev_actions         = llc_adm_actions_2,
+};
+
+static const llc_conn_action_t llc_adm_actions_2[] = {
+    [0] = llc_conn_ac_send_ua_rsp_f_set_p, /* send UA (accept) response to corresponding SAP. */
+    [1] = llc_conn_ac_set_vs_0,
+    [2] = llc_conn_ac_set_vr_0,
+    [3] = llc_conn_ac_set_retry_cnt_0,
+    [4] = llc_conn_ac_set_p_flag_0,
+    [5] = llc_conn_ac_set_remote_busy_0,
+    [6] = llc_conn_ac_conn_ind, /* notify userspace SAME request received */
+    [7] = NULL,
+};
+
+int llc_conn_ac_send_ua_rsp_f_set_p(struct sock *sk, struct sk_buff *skb) {
+    u8 f_bit;
+    int rc = -ENOBUFS;
+    struct llc_sock *llc = llc_sk(sk);
+    struct sk_buff *nskb = llc_alloc_frame(sk, llc->dev, LLC_PDU_TYPE_U, 0);
+
+    llc_pdu_decode_pf_bit(skb, &f_bit);
+    if (nskb) {
+        struct llc_sap *sap = llc->sap;
+
+        nskb->dev = llc->dev;
+        llc_pdu_header_init(nskb, LLC_PDU_TYPE_U, sap->laddr.lsap, llc->daddr.lsap, LLC_PDU_RSP);
+        llc_pdu_init_as_ua_rsp(nskb, f_bit);
+        rc = llc_mac_hdr_init(nskb, llc->dev->dev_addr, llc->daddr.,mac);
+        if (unlikely(rc))
+            goto free;
+        llc_conn_send_pdu(sk, nskb);
+    }
+out:
+    return rc;
+free:
+    kfree_skb(nskb);
+    goto out;
+}
+
+int llc_conn_ac_conn_ind(struct sock *sk, struct sk_buff *skb) {
+    struct llc_conn_state_ev *ev = llc_conn_ev(skb);
+    /* this function used to mark the packet  which need to notify sock owner,
+      * the actual notify see llc_conn_state_process(). */
+    ev->ind_prim = LLC_CONN_PRIM;
+    return 0;
+}
+```
+
+</p>
+</details>
 
 ### ISSUE
 The behavior of Type 2 LLC service similar with TCP service. The listener socket will be created first, and create new socket when link is establishing. <br>
@@ -1003,4 +1214,5 @@ static struct sock *llc_create_incoming_sock(struct sock *sk, struct net_device 
 out:
     return newsk;
 }
+
 ```
