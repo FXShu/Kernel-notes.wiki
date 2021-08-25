@@ -1055,7 +1055,7 @@ According to the `ev->type(LLC_CONN_EV_TYPE_PRIM)` and the `llc->state(LLC_CONN_
 ```c
 static struct llc_conn_state_trans llc_adm_state_trans_1 = {
     .ev                           = llc_conn_ev_conn_req,
-    .next_state          = LLC_CONN_STATE_SETUP,
+    .next_state          = LLC_CONN_STATE_SETUP, /* after execute ev_actions, push SM to LLC_CONN_STATE_SETUP. */
     .ev_qualifiers     = NONE,
     .ev_actions         = llc_adm_actions_1,
 };
@@ -1103,7 +1103,7 @@ llc_conn_rcv() -> llc_conn_state_process() -> llc->conn_service() <br>
 According to the `llc->state(LLC_CONN_STATE_ADM)` and `ev->type(LLC_CONN_EV_TYPE_PDU)`, the transition is `llc_adm_state_trans_2`<br>
 ```c
 static struct llc_conn_state_trans llc_adm_state_trans_2 = {
-    .ev                           = llc_conn_ev_rx_sabme_cmd_pbit_set_x,
+    .ev                           = llc_conn_ev_rx_sabme_cmd_pbit_set_x,  /* expression */
     .next_state          = LLC_CONN_STATE_NORMAL,
     .ev_qualifiers     = NONE,
     .ev_actions         = llc_adm_actions_2,
@@ -1156,6 +1156,51 @@ int llc_conn_ac_conn_ind(struct sock *sk, struct sk_buff *skb) {
 
 </p>
 </details>
+
+<details><summary>UA (accept) response received</summary>
+<p>
+
+According to the `llc->state(LLC_CONN_STATE_SETUP)` and the `ev->type(LLC_CONN_EV_TYPE_PDU)`, the transition is `llc_setup_state_trans_2`
+```c
+static struct llc_conn_state_trans llc_setup_state_trans_2 = {
+    .ev                          = llc_conn_ev_rx_ua_fbit_set_x,
+    .next_state         = LLC_CONN_STATE_NORMAL,
+    .ev_qualifiers    = llc_setup_ev_qfyrs_2,
+    .ev_actions        = llc_setup_actcions_2,
+};
+
+static const llc_conn_action_t llc_setup_actions_2[] = {
+    [0] = llc_conn_ac_stop_ack_timer,
+    [1] = llc_conn_ac_set_vs_0,
+    [2] = llc_conn_ac_set_vr_0,
+    [3] = llc_conn_ac_upd_p_flag,
+    [4] = llc_conn_ac_set_remote_busy_0,
+    [5] = llc_conn_ac_conn_confirm,
+    [6] = NULL,
+};
+```
+
+</p>
+</details>
+
+<details><summary>DM(reject) response received</summary>
+<p>
+
+static struct llc_conn_state_trans llc_setup_state_trans_5 = {
+    .ev                           = llc_conn_ev_rx_dm_rsp_fbit_set_x,
+    .next_state          = LLC_CONN_STATE_ADM,
+    .ev_qualifiers     = llc_setup_ev_qfyrs_5,
+    .ev_actions         = llc_setup_action_5,
+};
+
+static const llc_conn_action_t llc_setup_actions_5[] = {
+    [0] = llc_conn_ac_stop_ack_timer,
+    [1] = llc_conn_ac_conn_confirm,
+    [2] = llc_conn_disc,
+    [3] = NULL,
+}
+
+</p></details>
 
 ### ISSUE
 The behavior of Type 2 LLC service similar with TCP service. The listener socket will be created first, and create new socket when link is establishing. <br>
