@@ -1201,6 +1201,181 @@ static const llc_conn_action_t llc_setup_actions_5[] = {
 }
 
 </p></details>
+After link established, the data will be translate between SAPs. <br>
+<details><summary><a id="send_data">Send Data</a></summary>
+<p>
+
+system_call(sendmsg) -> llc_ui_sendmsg() -> llc_ui_send_data() -> llc_build_and_send_pkt() -> llc_conn_state_prcoess() <br>
+According to the `llc->state(LLC_CONN_STATE_NORMAL)` and `ev->type(LLC_CONN_EV_TYPE_PRIM)`, the transition is `llc_normal_state_trans_1`
+```c
+static struct llc_conn_state_trans llc_normal_state_trans_1 = {
+    .ev                         = llc_conn_ev_data_req,
+    .next_state        = LLC_CONN_STATE_NORMAL,
+    .ev_qualifiers   = llc_normal_ev_qfyrs_1,
+    .ev_actions        = llc_normal_actions_1,
+};
+
+static const llc_conn_action_t llc_normal_actions_1[] = {
+    [0] = llc_conn_ac_send_i_as_ack,
+    [1] = llc_conn_ac_start_ack_tmr_if_not_running,
+    [2] = NULL,
+};
+
+int llc_conn_ac_send_i_as_ack(struct sock *sk, struct sk_buff *skb) {
+    struct llc_sock *llc = llc_sk(sk);
+    int ret;
+
+    if (llc->ack_must_be_send) {
+        ret = llc_conn_ac_send_i_rsp_f_set_ackpf(sk, skb);
+        llc->ack_must_be_send = 0;
+        llc->ack_pf = 0;
+    } else {
+        ret = llc_conn_ac_send_i_cmd_p_set_0(sk, skb);
+    }
+    return ret;
+}
+
+static int llc_conn_ac_send_i_cmd_p_set_0(struct sock *sk, struct sk_buff *skb) {
+    int rc;
+    struct llc_sock *llc = llc_sk(sk);
+    struct llc_sap *sap = llc->sap;
+
+    llc_pdu_header_init(skb, LLC_PDU_TYPE_1, sap->laddr.lsap, llc->daddr.lsap, LLC_PDU_CMD);
+    llc_pdu_init_as_i_cmd(skb, 0, llc->vS, llc->vR);
+    rc = llc_mac_hdr_init(skb, llc->dev->dev_addr, llc->daddr.mac);
+    if (likely(!rc)) {
+        skb_get(skb);
+        llc_conn_send_pdu(sk, skb);
+        llc_conn_ac_inc_vs_by_1(sk, skb);
+    }
+    return rc;
+}
+```
+
+</p></details>
+
+<details><summary>Data received handle </summary>
+<blockquote>
+
+![LLC_Header](https://user-images.githubusercontent.com/47552599/130915429-e823c733-cfe3-4fca-8296-6010f70ee3be.png)
+
+<details><summary>Received packet without P flag</summary>
+<blockquote>
+If the control item in LLC header without P flag setup, received SAP will present the last received packet  number  by the Nr item at next time data sending. 
+<p>
+
+```c
+static struct llc_conn_state_trans llc_normal_state_trans_8b {
+    .ev                          = llc_conn_ev_rx_i_cmd_pbit_set_0,
+    .next_state         = LLC_CONN_STATE_NORMAL,
+    .ev_qualifiers    = llc_normal_ev_qfyrs_8b,
+    .ev_actions        = llc_normal_actions_8,
+};
+
+static const llc_conn_action_t llc_normal_actions_8[] = {
+    [0] = llc_conn_ac_inc_vr_by_1,
+    [1] = llc_conn_ac_data_ind,
+    [2] = llc_conn_ac_upd_p_flag,
+    [3] = llc_conn_ac_upd_nr_received,
+    [4] = llc_conn_ac_clear_remote_busy_if_f_eq_1,
+    [5] = llc_conn_ac_send_ack_if_needed,
+    [6] = NULL,
+};
+
+int llc_conn_ac_send_ack_if_needed(struct sock *sk, struct sk_buff *skb) {
+    u8 pf_bit;
+    struct llc_sock *llc = llc_sk(sk);
+
+    llc_pdu_decode_pf_bit(skb, &pf_bit);
+    llc->ack_pf |= pf_bit & 1;
+    if (!llc->ack_must_be_send) {
+        llc->first_pdu_Ns = llc->vR;
+        llc->ack_must_be_send = 1;
+        llc->ack_pf = pf_bit & 1;
+    }
+    if (((llc->vR - llc->first_pdu_Ns + 1 + LLC_2_SEQ_NBR_MODULO)
+        & LLC-2_SEQ_NBR_MODULO) >= llc->npta) {
+        llc_conn_ac_send_rr_rsp_f_set_ackpf(sk, skb);
+        llc->ack_must_be_send = 0;
+        llc->ack_pf = 0;
+        llc_conn_ac_inc_npta_value(sk, skb);
+    }
+    return 0;
+}
+```
+
+If the `llc->ack_must_be_send` flag is setup, the next time call `sendmsg` will fill Nr by the Ns item at the last time LLC packet received. <br>
+See [Send Data](#send_data) for complete calling process. <br>
+
+```c
+static int llc_conn_ac_send_i_rsp_f_set_ackpf(struct sock *sk, struct sk_buff *skb) {
+    int rc;
+    struct llc_sock *llc = llc_sk(sk);
+    struct llc_sap *sap = llc->sap;
+
+    llc_pdu_init_as_i_cmd(skb, LLC_PDU_TYPE_I, sap->laddr.lsap, llc->daddr.lsap, LLC_PDU_RSP);
+    llc_pdu_init_as_i_cmd(skb, llc->ack_pf, llc->vS, llc->vR);
+    rc = llc_mac_hdr_init(skb, llc->dev->dev_addr, llc->daddr.mac);
+    if (likely(!rc)) {
+        skb_get(skb);
+        llc_conn_send_pdu(sk, skb);
+        llc_conn_ac_inc_vs_by_1(sk, skb);
+    }
+    return rc;
+}
+```
+</blockquote></details>
+
+<details><summary>Receive packet with P flag</summary>
+<blockquote>
+If the control item in LLC header with P flag setup, received SAP should send acknowledge by S-format packet immediately.
+<p>
+
+```c
+static struct llc_conn_state_trans llc_normal_state_trans_10 = {
+    .ev = llc_conn_ev_rx_i_cmd_pbit_set_1,
+    .next_state = LLC_CONN_STATE_NORMAL,
+    .ev_qualifiers = NONE,
+    .ev_actions = llc_normal_actions_10,
+};
+
+static const llc_conn_action_t llc_normal_actions_10[] = {
+    [0] = llc_conn_ac_vr_by_1,
+    [1] = llc_conn_ac_send_ack_rsp_f_set_1,
+    [2] = llc_conn_ac_rst_sendack_flag,
+    [3] = llc_conn_ac_upd_nr_received,
+    [4] = llc_conn_ac_data_ind,
+    [5] = NULL,
+};
+
+int llc_conn_ac_sned_ack_rsp_f_set_1(struct sock *sk, struct sk_buff *skb) {
+    int rc = -ENOBUFS;
+    struct llc_sock *llc = llc_sk(sk);
+    struct sk_buff  *nskb = llc_alloc_frame(sk, llc->dev, LLC_PDU_TYPE_S, 0);
+
+    if (nskb) {
+        struct llc_sap *sap = llc->sap;
+
+        llc_pdu_header_init(nskb, LLC_PDU_TYPE_S, sap->laddr.lsap, llc->daddr.lsap, LLC_PDU_RSP);
+        llc_pdu_init_as_rr_rsp(nskb, 1, llc->vR);
+        rc = llc_mac_hdr_init(nskb, llc->dev->dev_addr, llc->daddr.mac);
+        if (unlikely(rc))
+            goto free;
+        llc_conn_send_pdu(sk, nskb);
+    }
+out:
+    return rc;
+free:
+    kfree_skb(nskb);
+    goto out;
+}
+```
+
+</p>
+</blockquote></details>
+
+</p>
+</blockquote></details>
 
 ### ISSUE
 The behavior of Type 2 LLC service similar with TCP service. The listener socket will be created first, and create new socket when link is establishing. <br>
